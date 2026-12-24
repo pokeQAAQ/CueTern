@@ -8,11 +8,11 @@ import zipfile
 
 BASE=Path(__file__).resolve().parents[1]
 MODULES={
-    "core":"worker service dialog flow pace",
+    "core":"worker service dialog flow pace outcomes",
     "voice":"duplex phone live_asr speech voicegate steer proofread microphone speaker",
-    "vision":"locator cooperate",
-    "agent":"economy intents pilot decisions native_tasks sequence motion desktop_scroll web_intent web_tasks web_agent mine_solver search_entry",
-    "integrations":"mumu launch gpu guides noca_bridge noca_host web_session web_pages web_view mine_web",
+    "vision":"locator cooperate field_proof",
+    "agent":"economy intents goal intent_plan field_action pilot decisions native_tasks sequence motion desktop_scroll web_plan web_intent web_tasks web_agent web_evidence mine_solver search_entry",
+    "integrations":"mumu launch app_windows gpu guides noca_bridge noca_host web_session web_pages web_view mine_web",
 }
 
 

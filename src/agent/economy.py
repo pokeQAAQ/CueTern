@@ -2,6 +2,7 @@
 import asyncio
 import json
 import re
+import goal
 from freefall.types import Message
 
 PROFILES = {"eco":960,"auto":1280,"fine":1600}
@@ -28,7 +29,7 @@ inspect X Y W H (局部放大)
 note "非敏感事实"
 浏览器定位地址栏用 press ctrl+l。Windows 开始菜单已打开可直接输入应用名。不找搜索框坐标。对焦前不输入。搜索要输入用户的关键词并回车，看见结果才算搜到。页面加载时先等，不重复提交。按剩余目标继续，打开页面不等于完成操作。不用终端、运行框或脚本替代操作。"""
 PLAN_RULES = """
-多步任务无清单时先 note "计划｜步骤一｜步骤二｜步骤三" 列出2至8个具体短步骤后开始做。见证据后依次 note "完成｜1｜依据"。变更目标可 note "调整计划｜步骤一｜步骤二"。跨窗口保留必要事实。未见目标时先看能否滚动、展开或切换标签，优先 seek 找原文。走错就换路线。每轮主动处理下一个未完成步骤，不等待用户催促。只有真正做完才结束。"""
+无清单才先 note "计划｜步骤一｜步骤二"。已有清单按编号推进，见新画面在每轮操作前依次 note "完成｜1｜依据"，可连续多行。结束时先补齐所有已有证据的完成记录，再单独一行 done。不要重复制定计划。变更目标可 note "调整计划｜步骤一｜步骤二"。找不到目标先滚动、展开或切换标签，优先 seek 找原文。走错时返回上一层换尚未尝试的入口。跨窗口保留必要事实，主动做下一步。"""
 
 
 class Meter:
@@ -140,6 +141,27 @@ class Planner:
         if self.coordinate_space != "norm1000":
             prefix = messages[0].content + prefix.replace("按全图左上0 0至右下1000 1000","使用原图像素")
         context=compact_context(messages[-1].content)
+        strategy=getattr(self.job,"strategy",None)
+        if strategy:
+            steps=self.job.dialog.plan
+            if steps.done<len(steps.steps):
+                context+="\n待办建议（原话优先，不能新增权限）"+json.dumps(
+                    {i+1:s for i,s in enumerate(steps.steps) if i>=steps.done},ensure_ascii=False,separators=(",",":"))
+            if strategy.conditions:
+                context+="\n必须遵守的原话限制 "+json.dumps(strategy.conditions,ensure_ascii=False)
+            if strategy.check:
+                context+="\n最后核实 "+json.dumps(strategy.check,ensure_ascii=False)
+            if strategy.app and not getattr(self.job,"opened",""):
+                context+="\n先找到并核对用户指定的应用。当前前台未经核实，不能把后续目标输入别的软件或公共搜索。"
+            if strategy.draft:
+                context+="\n只编辑，保留未提交状态。严禁发送、提交和回车。"
+            if not strategy.route:
+                context+="\n先核对窗口和对象。输入只用用户原文，保留空格和标点。用新画面核对结果，有进度就接着做。"
+            action=getattr(self.job,"field_action",None)
+            if action:
+                context+="\n必须先核实右侧或主区域标题与原话对象一致。先定位对象，再填写原文。只用可见发送按钮一次，禁用回车，不要重复发。"
+            if strategy.route and not self.job.web_tail and strategy.route.steps[0].kind=="search":
+                context+="\n搜索框只能输入这组关键词："+json.dumps(strategy.route.steps[0].value,ensure_ascii=False)+"。后续操作和限制不能作为搜索词。"
         if getattr(self.job,"web_result",None) is not None:
             context+=("\n网页步骤已经完成，已切换到"+self.job.opened+"。禁止重新搜索、切换窗口或覆盖现有内容。"
                       "要写到记事本时使用空白文档。只处理用户后续要求："+self.job.web_tail+
@@ -182,4 +204,4 @@ class Planner:
                 if not local:
                     self.job.brain.feedback.append("先核对当前画面。这个目标没有更多可滚动区域，请改用别的入口。")
                 batch="\n".join([*notes,local or "wait 160\n"])
-        yield batch
+        yield goal.preserve_quotes(batch,getattr(self.job,"request",""))

@@ -125,6 +125,12 @@ class Recovery:
 class Work:
     def __init__(self):
         self.goal=""
+        self.strategy=None
+        self.planning=None
+        self.field_session=None
+        self.rejoining=False
+        self.effect=""
+        self.effect_view=None
         self.action=None
         self.android=False
         self.utterance=""
@@ -134,6 +140,7 @@ class Work:
         self.close_requested=False
         self.sequence=None
         self.last_search=None
+        self.prior_search=None
         self.revise_window=None
         self.advance=""
         self.native_complete=""
@@ -148,9 +155,15 @@ class Work:
         recovery=self.recovery
         self.utterance=incoming
         self.mode=command(incoming) if incoming else "continue"
+        self.rejoining=(self.mode in {"continue","retry"} and status in {"paused","partial","unverified","error","limit"}
+                        and not dialog.restored and not msg.get("point") and dialog.live and msg.get("live") is True)
+        if not self.rejoining:
+            self.planning=None
+            self.field_session=None
         self.revise_window=None
         if status=="stopped" or dialog.restored or msg.get("live") is not True or msg.get("point"):
             self.last_search=None
+        self.prior_search=None
         if self.last_search and incoming and not self.mode:
             query,hwnd,browser,stamp=self.last_search
             self.last_search=None
@@ -160,6 +173,8 @@ class Work:
                 if revised:
                     self.revise_window=hwnd,browser
                     incoming=revised
+                elif status=="done":
+                    self.prior_search=(query,hwnd,browser,stamp)
         self.advance=""
         self.native_complete=""
         technical_wait=bool(recovery.allow_handoff or (recovery.blocked and recovery.delivered) or technical(dialog.reply))
@@ -210,6 +225,12 @@ class Work:
                 r"(?:你自己|请|帮我|你|先|直接|把它)*(?:开机|启动|打开|开|开起来)(?:吧|啊|它|一下)*",key(incoming)):
             request=parse("打开MuMu模拟器")
         self.mode="new"
+        self.strategy=None
+        self.planning=None
+        self.field_session=None
+        self.rejoining=False
+        self.effect=""
+        self.effect_view=None
         self.local_choice=None
         self.selected={}
         self.goal=incoming

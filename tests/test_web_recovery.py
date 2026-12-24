@@ -26,6 +26,40 @@ def setup_page(view,goal="阅读归档，告诉我编号",provider=None):
 
 
 class PageRecovery(unittest.IsolatedAsyncioTestCase):
+    async def test_slow_site_search_waits_without_resubmitting(self):
+        page=pages.Page("https://example.org/manual","文档",())
+        result=pages.Page(page.url+"/search.html?q=pathlib","搜索",())
+        b=NS(document="home",navigate=AsyncMock(),frame=AsyncMock(),read=AsyncMock())
+        b.read.side_effect=[[(page.url+"/search.html","q")]]+[""]*35+["results"]
+        b.frame.side_effect=lambda:{"url":page.url if b.document=="home" else result.url,
+                                    "loaderId":b.document}
+        async def arrive(*args,**kwargs):
+            b.document="search"
+            return result
+        with (patch.object(pages,"ready",side_effect=arrive),patch.object(asyncio,"sleep",new=AsyncMock())):
+            self.assertEqual(await pages.site_search(b,lambda:None,page,"pathlib"),(result,"results"))
+        b.navigate.assert_awaited_once_with(result.url)
+        self.assertEqual(b.read.await_count,37)
+
+    async def test_pending_site_results_support_empty_cancel_and_changed_query(self):
+        base="https://example.org/search?q="
+        def frame(query="pathlib"):
+            return dict(url=base+query,loaderId="doc")
+        b=NS(document="doc",frame=AsyncMock(return_value=frame()),read=AsyncMock(return_value="empty"))
+        self.assertEqual(await pages.wait_for_results(b,lambda:None,"pathlib"),"empty")
+        for states in ([frame(),frame("math")],[frame("math")]):
+            b.frame.side_effect=states
+            with self.assertRaises(ui.PageChanged):
+                await pages.wait_for_results(b,lambda:None,"pathlib")
+        b.frame.side_effect=None
+        b.read.side_effect=asyncio.CancelledError
+        with self.assertRaises(asyncio.CancelledError):
+            await pages.wait_for_results(b,lambda:None,"pathlib")
+        b.read.side_effect=None
+        b.read.return_value=""
+        with self.assertRaises(ui.WebError):
+            await pages.wait_for_results(b,lambda:None,"pathlib",seconds=0)
+
     async def test_answer_is_checked_again_when_screen_changes_while_thinking(self):
         current=listing("编号 X4-8384")
         updated=listing("编号 X4-8385")

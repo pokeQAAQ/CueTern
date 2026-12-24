@@ -1,0 +1,236 @@
+"""One explicitly requested text action on a named object in an identified app.
+
+A proposal from a model is never a source of the object, body, or final action.
+No application-specific UI paths, accelerators or window titles are assumed.
+The field, active heading and button are all checked locally. A stale read can
+only cancel the last action. It cannot make it eligible for replay.
+"""
+import asyncio
+from dataclasses import dataclass,field
+import re
+import win32gui
+
+import app_windows
+import field_proof
+import goal
+from freefall.decide.local import risky
+from locator import root_at
+
+
+# Commands are deliberately narrow. Never infer a destination from a pronoun,
+# a contact list, an earlier request or the AI's wording.
+_ORDER=re.compile(r"(?:请|麻烦你?|帮我|给我|替我|你|直接|现在|先|在|打开|切到|进入|用|到)*")
+_SINGLE=re.compile(r"(?:里面|中|里|的|上)?(?:给|向|在|到|打开|找到|进入|选择)?\s*"
+                   r"(?P<item>「[^」]{2,36}」|『[^』]{2,36}』|“[^”]{2,36}”|[\w\u3400-\u9fff .-]{2,36}?)"
+                   r"(?:里面|中|里|内)?\s*[,，]?\s*(?:请|帮我|给我)?"
+                   r"(?P<verb>发送|发一?[条个句段])(?:一?[条个句段])?(?:消息|文字|文本)?\s*[:：]?\s*(?P<body>.+)")
+_UNCLEAR=re.compile(r"(?:如果|假如|之前|是否|怎么|如何|请问|等我|需不需要|不要|别发|别给|停止|取消|不发|不准|"
+                    r"不给|没让|没叫|不用|给谁|当前|这个|那个|第[一二三四五六七八九十\d]|所有|群发|每个|"
+                    r"转发|转账|上传|文件|图片|附件|支付|账号|付款|命令|脚本|删除|群公告|订阅|购买|登录|"
+                    r"发给|订单|授权|充值|安装|卸载|再发|重新|还是|或者|然后|同时|分别|[?？|\\\r\n])")
+_CHAIN=re.compile(r"[,，;；、]|(?:记得|然后|接着|顺便|说完|并且|再(?:发|找|点击|帮|打开)|发完|发出去|确认一下|别|不用|不要|先不|可以吗|好吗)")
+_BUTTON={"发送","send"}
+
+
+def literal(source,app):
+    if not app or not source or len(source)>260 or goal.PRIVATE.search(source) or goal.forbid_submit(source):
+        return None
+    left,sep,tail=source.partition(app)
+    if (not sep or not _ORDER.fullmatch(left.replace(" ","")) or
+            _UNCLEAR.search(goal.external_text(source)) or source.count(app)!=1):
+        return None
+    m=_SINGLE.fullmatch(tail.strip())
+    if not m:
+        return None
+    item=m["item"]
+    if item.startswith(("「","『","“")):
+        item=item[1:-1]
+    if (item.strip()!=item or _UNCLEAR.search(item) or risky(item) or
+            re.search(r"^(?:他|她|它|大家|你们|他们|朋友|同事|群里|某人|联系人|某个|最近的人)$|和|与|以及|还有",item)):
+        return None
+    body=m["body"]
+    quoted=re.fullmatch(r'「([^」]+)」|『([^』]+)』|“([^”]+)”|"([^"]+)"',body)
+    if quoted:
+        body=body[1:-1]
+    elif _CHAIN.search(body) or re.search(r'[「」『』“”"‘’]',body):
+        return None
+    if (not body.strip() or len(body)>60 or body==item or goal.PRIVATE.search(body)
+            or risky(body) or any(ord(c)<32 for c in body) or "\u200b" in body):
+        return None
+    return item,body
+
+
+def same(item,expected):
+    return bool(item.get("enabled") and item.get("secure") is False and item.get("name")==expected)
+
+
+@dataclass(repr=False)
+class FieldAction:
+    app:str
+    hwnd:int
+    item:str
+    body:str
+    field:dict=field(default_factory=dict)
+    receipt:object=None
+    button:object=None
+    pending:tuple=()
+
+    @classmethod
+    def bind(cls,job):
+        flow=job.dialog.work
+        if (not job.live or job.demo or job.point or job.dialog.restored or not job.app_window
+                or flow.effect or (flow.mode!="new" and (job.dialog.after_stop or not flow.rejoining))):
+            return None
+        args=literal(flow.goal if flow.rejoining else flow.utterance,job.opened)
+        if not args:
+            return None
+        if flow.rejoining and flow.field_session:
+            app,hwnd,pending=flow.field_session
+            if (job.opened,job.app_window)!=(app,hwnd):
+                return None
+        else:
+            pending=()
+            flow.field_session=(job.opened,job.app_window,pending)
+        return cls(job.opened,job.app_window,*args,pending=pending)
+
+    def checkpoint(self,job,ticket):
+        # A pause may arrive during Unicode injection. In memory only, retain
+        # identity, never the old helper's receipt or permission to type again.
+        self.pending=(ticket.runtime,ticket.pid)
+        job.dialog.work.field_session=(self.app,self.hwnd,self.pending)
+
+    async def recover(self,job):
+        if not self.pending or self.receipt or not self.current(job) or job.dialog.work.effect:
+            return False
+        focused=await job.locator.native.ask(dict(op="focus",x=0,y=0))
+        if not focused:
+            return False
+        el=focused[0]
+        if not field_proof.ordinary(el) or (el.get("runtime"),el.get("pid"))!=self.pending or not el.get("w"):
+            return False
+        self.field=dict(el)
+        if await self.visible(job)!=(True,False):
+            return False
+        fresh=await field_proof.before(job,self.body)
+        if not fresh:
+            return False
+        if (fresh.matches(job,el,self.body) and await field_proof.after(job,fresh) is True
+                and self.current(job)):
+            self.receipt=fresh
+            return True
+        fresh.retire()
+        return False
+
+    def current(self,job):
+        flow=job.dialog.work
+        watch=bool(flow.effect=="issued" and flow.effect_view is self and flow.mode in {"retry","continue","handled"})
+        resume=flow.rejoining and flow.field_session==(self.app,self.hwnd,self.pending)
+        source=flow.goal if watch or resume else flow.utterance
+        return bool(not job.kill.stopped and job.app_window==self.hwnd and job.opened==self.app
+                    and self.hwnd==win32gui.GetForegroundWindow() and self.hwnd!=job.panel
+                    and app_windows.matches(self.hwnd,self.app) and (flow.mode=="new" or watch or resume)
+                    and not job.dialog.restored and not job.point and job.live and not job.demo
+                    and literal(source,self.app)==(self.item,self.body))
+
+    async def visible(self,job):
+        if not self.current(job):
+            return False,False
+        rows=await job.locator.native.ask(dict(op="find",hwnd=self.hwnd,edit=False,
+                    proof=True,names=[self.item,self.body]))
+        if not self.current(job) or not rows or len(rows)>=48:
+            return False,False
+        l,t,r,b=win32gui.GetWindowRect(self.hwnd)
+        # A list row elsewhere in the app does not identify the current editor.
+        x=self.field.get("x",l)
+        right=x+self.field.get("w",r-l)
+        top=self.field.get("y",b)
+        headers=[]
+        bodies=[]
+        for el in rows:
+            if not el.get("proof") or el.get("role") not in {"Header","HeaderItem","Text","TitleBar"}:
+                continue
+            cx=round(el["x"]+el["w"]*.5)
+            cy=round(el["y"]+el["h"]*.5)
+            if (not x-16<=cx<=right+16 or cy>=top or job.inside((cx,cy))
+                    or root_at((cx,cy))!=self.hwnd):
+                continue
+            if same(el,self.item) and t<=cy<t+(b-t)*.29:
+                headers.append(cy)
+            if same(el,self.body):
+                bodies.append(cy)
+        return (len(headers)==1, bool(len(headers)==1 and any(cy>headers[0] for cy in bodies)))
+
+    async def lookup(self,job,el,text):
+        if (text!=self.item or not self.current(job) or self.receipt or self.pending or job.dialog.work.effect
+                or not el or not field_proof.search_editor(el)):
+            return None
+        ticket=await field_proof.before(job,text)
+        if not ticket:
+            return None
+        ticket.lookup=True
+        if (ticket.matches(job,el,text) and await field_proof.after(job,ticket,empty=True) is True
+                and self.current(job)):
+            return ticket
+        ticket.retire()
+        return None
+
+    async def editor(self,job,el):
+        if self.pending or not self.current(job) or job.dialog.work.effect or not el or not field_proof.ordinary(el):
+            return None
+        if not el.get("runtime") or not el.get("pid") or not el.get("w"):
+            return None
+        self.field=dict(el)
+        header,existing=await self.visible(job)
+        if not header or existing:
+            return None
+        ticket=await field_proof.before(job,self.body)
+        if (not ticket or not ticket.matches(job,el,self.body)
+                or await field_proof.after(job,ticket,empty=True) is not True):
+            return None
+        return ticket
+
+    def eligible(self,job,cmd,hit):
+        data=hit.element or {}
+        if (not self.receipt or job.skips or job.dialog.work.effect or not self.current(job)
+                or cmd.verb!="click" or cmd.args.get("button","left")!="left" or cmd.args.get("count",1)!=1
+                or hit.role!="Button" or hit.method not in {"控件","窗口控件"}
+                or job.locator.bound!=self.hwnd or hit.label.casefold() not in _BUTTON
+                or not same(data,hit.label) or data.get("pid")!=self.receipt.pid
+                or not job.locator.verify() or root_at((hit.x,hit.y))!=self.hwnd
+                or not re.fullmatch(r"(?:send(?:message)?(?:button|btn)?|btnsend|发送)?",data.get("aid") or "",re.I)):
+            return False
+        f=self.field
+        return (f["x"]-12<=hit.x<=f["x"]+f["w"]+142 and
+                f["y"]-10<=hit.y<=f["y"]+f["h"]+116)
+
+    async def verify(self,job,cmd,hit):
+        if self.pending and not self.receipt and not await self.recover(job):
+            return False
+        if not self.eligible(job,cmd,hit):
+            return False
+        if await self.visible(job)!=(True,False) or await field_proof.after(job,self.receipt) is not True:
+            return False
+        return self.eligible(job,cmd,hit)
+
+    def consume(self,job):
+        # Persist at-most-once intent before control can leave this process.
+        job.dialog.work.effect="issued"
+        job.dialog.work.field_session=None
+        job.dialog.work.effect_view=self
+        self.button=None
+        self.receipt.retire()
+        self.receipt=None
+        job.save()
+
+    async def observe(self,job):
+        for delay in (0,.16,.35,.6):
+            if delay:
+                await asyncio.sleep(delay)
+            if not self.current(job):
+                return False
+            if await self.visible(job)==(True,True):
+                job.dialog.work.effect="observed"
+                job.dialog.work.effect_view=None
+                job.save()
+                return True
+        return False

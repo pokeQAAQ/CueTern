@@ -22,6 +22,10 @@ The overlay summarizes your request locally and shows elapsed time and the curre
 
 ## Capabilities
 
+Try **搜索潮汐成因，分别打开前两条结果，比较它们的解释，用两句话告诉我**. This asks for a two-sentence comparison of the first two results about tides. CueTern sends the topic to search, keeps the remaining instructions in the task and checks which documents it actually read. Two excerpts from one page count as one source.
+
+The same planner handles desktop work. For example, **在当前窗口找到下周安排，在备注里填入『下午三点』，不要提交** asks it to find next week’s schedule and fill a note as a draft. On supported Windows controls it checks the exact value locally. Custom controls can limit that check.
+
 * Local speech detection, live captions, a bounded second recognition pass, and echo cancellation. New speech can interrupt an ongoing action. Muting or ending a call invalidates pending audio results.
 * Explicit local sequences for known Windows apps, common browser commands and accessible controls. A verified window is required before acting. Uncertain targets can be disambiguated by voice.
 * Try **往下滑直到看到使用说明** to scroll to a label or **点击查看详情** to find and click a button. CueTern checks visibility and relocates the target after scrolling. It can scroll supported Windows controls directly and search nested or virtualized lists in its browser.

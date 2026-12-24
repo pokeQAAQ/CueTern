@@ -41,6 +41,7 @@ class Cursor:
     app_ticket:object=None
     app_window:int=0
     previous_result:str=""
+    observed:int=0
 
     @property
     def pending(self):
@@ -61,6 +62,11 @@ class WebTasks:
             self.cursor=None
             return None
         flow=job.dialog.work
+        strategy=getattr(job,"strategy",None)
+        if strategy and strategy.scope=="desktop":
+            self.cursor=None
+            return None
+        planned=strategy.route if strategy else None
         c=self.cursor
         browser=self.browser
         if (not c or c.flow is not flow or not browser.alive or c.target!=browser.target or
@@ -72,7 +78,9 @@ class WebTasks:
             # A stopped worker can't restore a tab. A user-requested retry of
             # a public search with no forms can safely start with a fresh view.
             if not c and flow.goal and not job.dialog.after_stop:
-                route=web_intent.parse(flow.goal)
+                route=planned or web_intent.parse(flow.goal)
+                if planned and strategy.reuse:
+                    return None
                 if route and (all(s.kind not in {"plan","app","desktop"} for s in route.steps) or
                               (route.steps[0].kind=="search" and all(s.kind in {"search","plan","open","official","find","scroll","title"} for s in route.steps))):
                     return Cursor(flow,route)
@@ -83,8 +91,10 @@ class WebTasks:
         # Preserve the existing in-place shortcut for a simple search in the
         # foreground browser. Compound searches never rely on address focus.
         simple=not flow.sequence and not browser_at(win32gui.GetForegroundWindow())
-        route=web_intent.parse(flow.utterance,follow=c.kind if c else "",simple=simple,
+        route=planned or web_intent.parse(flow.utterance,follow=c.kind if c else "",simple=simple,
                                prior_query=c.query if c else "")
+        if planned and strategy.reuse and not c:
+            return None
         if not route:
             self.cursor=None
             return None
@@ -151,9 +161,12 @@ class WebTasks:
             c.flow.last_search=None
             c.flow.android=False
             steps=c.route.steps
-            job.dialog.long=job.dialog.long or len(steps)>2
-            job.dialog.plan.done=c.index
-            local_plan(job,[s.label() for s in steps])
+            labels=list(c.route.labels())
+            job.dialog.long=job.dialog.long or len(labels)>2
+            if job.dialog.plan.steps!=labels:
+                local_plan(job,labels)
+            job.dialog.plan.done=c.route.offset(c.index)+c.observed
+            job.publish()
             return await self._run(job,c,check)
         except PageChanged as exc:
             self.cursor=None
@@ -188,6 +201,18 @@ class WebTasks:
         return "partial",c.receipt+" 未能切回对应网页。"
 
     async def _explore(self,job,c,check,step):
+        def stage(event):
+            check()
+            if not step.phases or event not in {"entered","playing"}:
+                return
+            mark=min(len(step.phases)-1,2 if event=="playing" else 1)
+            if mark<=c.observed:
+                return
+            c.observed=mark
+            job.dialog.plan.done=c.route.offset(c.index)+mark
+            job.publish()
+            job.progress(step.phases[mark])
+        job.web_stage=stage
         navigator=web_agent.Navigator(job,self.browser,c,check,step)
         result=await navigator.run()
         if result is None:
@@ -232,9 +257,8 @@ class WebTasks:
             raise PageChanged("页面已切换，未重复打开旧链接。")
         c.kind,c.page="page",page
         if step.kind=="site":
-            if not await browser.read(web_pages._RESULTS,argument=step.value):
-                raise WebError("站内搜索仍在加载，未重复提交。")
-            return "已接上站内搜索结果。"
+            state=await web_pages.wait_for_results(browser,check,step.value)
+            return "站内未找到相关结果。" if state=="empty" else "已接上站内搜索结果。"
         return "已打开 "+page.host+"。"
 
     async def _run(self,job,c,check):
@@ -246,7 +270,7 @@ class WebTasks:
             # Plan provides the exact local step count. Do not present it as
             # a model turn or as a token limit in the expanded panel.
             job.turn=0
-            job.progress(step.label())
+            job.progress(step.phases[c.observed] if step.phases else step.label())
             navigation=browser.navigation
             try:
                 if step.kind=="app":
@@ -333,11 +357,12 @@ class WebTasks:
                 receipt=result[1]
             check()
             c.index+=1
+            c.observed=0
             c.trail=None
             c.document=browser.document
             c.stamp=time.monotonic()
             c.receipt=receipt
-            completed(job,c.index,receipt)
+            completed(job,c.route.offset(c.index),receipt)
             if c.pending:
                 job.progress(receipt,True)
         job.sayback=c.receipt[:120] if step.kind in {"play","win","board","find","scroll","search","open","official","activate","plan"} else ""

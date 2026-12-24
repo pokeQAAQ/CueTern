@@ -7,6 +7,7 @@ from dataclasses import dataclass
 import re
 import unicodedata
 import motion
+from search_entry import safe_search_query
 
 
 @dataclass(frozen=True)
@@ -14,6 +15,7 @@ class Step:
     kind:str
     value:str=""
     direction:str=""
+    phases:tuple=()
 
     def label(self):
         return {
@@ -40,6 +42,12 @@ class Step:
 class Route:
     steps:tuple
     browser:str=""
+
+    def labels(self):
+        return tuple(label for s in self.steps for label in (s.phases or (s.label(),)))
+
+    def offset(self,index):
+        return sum(len(s.phases) or 1 for s in self.steps[:index])
 
 
 _PRIVATE=re.compile(r"密码|口令|验证码|密钥|身份证|银行卡|私钥|账[号户]|帐号|手机号|令牌|邮件|登录|剪贴板|"
@@ -71,9 +79,14 @@ def _compact(s):
     return re.sub(r"\s+","",s)
 
 
+def unsafe_topic(s):
+    """A query about instructions is data. Keep the action checks on the full request."""
+    return _UNSAFE.search(re.sub(r"(?:安装|下载)(?=教程|说明|方法|指南|文档|步骤|攻略)","",s))
+
+
 def safe_phrase(s):
     return bool(re.fullmatch(r"[\w\u3400-\u9fff ()+.#~\-]{1,90}",s) and not (_PRIVATE.search(s)
-                or _UNSAFE.search(s) or re.search(r"^\.|^\s|^[-+]+$|\.{2}|^(?:它|那个|刚才|上面|页面|这个|那里|我的|本机)",s)))
+                or unsafe_topic(s) or re.search(r"^\.|^\s|^[-+]+$|\.{2}|^(?:它|那个|刚才|上面|页面|这个|那里|我的|本机)",s)))
 
 
 def _clean(s):
@@ -147,13 +160,13 @@ def _action(part):
         return Step("list",_NUM.get(n[0],n[0]) if n else "3")
     m=re.fullmatch(r"(?:(?:在|用)?(?:这个|该)?(?:网站|站内|搜索框|页面上|网站上|里面|这个网站|站点)(?:中|里|内|的搜索框)?)?"
                    r"(?:搜索一下|搜索|搜一下|搜)(?:关键词|关键字)?\s*(.+)",_clean(part))
-    if m and safe_phrase(m[1].strip("「」“” ")):
-        return Step("site",m[1].strip("「」“” "))
+    if m and safe_phrase(m[1].strip("「」『』“” ")):
+        return Step("site",m[1].strip("「」『』“” "))
     m=re.fullmatch(r"(?:在(?:这个|该)?(?:页面|网页|页|文档)(?:中|里|内)?|页内)?"
                    r"(?:定位到|定位|查找一下|查找|找一下|找到|搜索)(?:关键词|关键字|文字)?\s*(.+)",_clean(part))
-    if m and safe_phrase(m[1].strip("「」“” ")):
-        return Step("find",m[1].strip("「」“” "))
-    m=re.fullmatch(r"(?:点击|点开|打开|进入)(?:页面上的?|网页上的?|名为)?[「“](.+)[」”](?:链接|页面)?",_clean(part))
+    if m and safe_phrase(m[1].strip("「」『』“” ")):
+        return Step("find",m[1].strip("「」『』“” "))
+    m=re.fullmatch(r"(?:点击|点开|打开|进入)(?:页面上的?|网页上的?|名为)?[「『“](.+)[」』”](?:链接|页面)?",_clean(part))
     if m and safe_phrase(m[1]):
         return Step("link",m[1])
     m=re.fullmatch(r"(?:点击|点开|点一下|进入|打开)(?:网页上|页面上|列表里|页面中|列表中)?(?:的|名为)?\s*(.{1,46}?)(?:按钮|链接)?",_clean(part))
@@ -171,9 +184,9 @@ def parse(text,*,follow="",simple=False,prior_query=""):
             or re.search(r"^(?:请问|如何|怎么|教我|有没有)|(?:吗|嘛)$",raw)):
         return None
     # A quoted phrase is data, never an executable clause.
-    pairs=re.compile(r"「[^」]*」|“[^”]*”|‘[^’]*’|\"[^\"]*\"")
+    pairs=re.compile(r"「[^」]*」|『[^』]*』|“[^”]*”|‘[^’]*’|\"[^\"]*\"")
     if (any(_SPLIT.search(m[0]) for m in pairs.finditer(raw)) or
-            any(c in pairs.sub("",raw) for c in "「」“”‘’\"")):
+            any(c in pairs.sub("",raw) for c in "「」『』“”‘’\"")):
         return None
     raw=_clean(raw)
     engine=""
@@ -184,6 +197,11 @@ def parse(text,*,follow="",simple=False,prior_query=""):
         raw=_clean(raw[web.end():])
     search=_SEARCH.match(raw)
     query=raw[search.end():] if search else raw
+    if search and query and query[0] in "「『“‘\"":
+        literal=safe_search_query(query)
+        if literal and safe_phrase(literal):
+            return Route((Step("search",literal),),engine) if simple else None
+        return None
     if follow=="search" and not web and not search:
         if re.fullmatch(_MINE,_compact(prior_query),re.I):
             # The query came from the same user's verified, live result tab.
@@ -207,6 +225,11 @@ def parse(text,*,follow="",simple=False,prior_query=""):
     special=_mine_route(query,bool(search))
     if special:
         return Route(special,engine)
+    if search and re.search(r"如何|怎么|怎样|能否|为什么|是什么",query) and not re.search(r"然后|，|,|再帮|再给|并且",query):
+        literal=safe_search_query(query)
+        if literal and safe_phrase(literal):
+            return Route((Step("search",literal),),engine) if simple else None
+        return None
     if search and not web and search[1] in ("找","找到","找一下","查找","查找一下"):
         return None  # Could refer to an on-screen button or file.
     combined=re.match(r"^(?:并且|并)(?:打开|进入|访问)([^,。;、]{1,55}?(?:官方网站|官网|官方文档))(?=[,。;、]|然后|再|并|$)",query)
@@ -217,8 +240,8 @@ def parse(text,*,follow="",simple=False,prior_query=""):
         return None
     steps=[]
     if search:
-        term=parts.pop(0).strip(" 「」“”‘’\"")
-        if not safe_phrase(term) or re.search("并|接着|然后|帮我|打开|告诉我|点开|搜索结果|总结|分析|网页中|在里面|第[一二三]条",term):
+        term=safe_search_query(parts.pop(0))
+        if not term or not safe_phrase(term) or re.search("并|接着|然后|帮我|打开|告诉我|点开|搜索结果|总结|分析|网页中|在里面|第[一二三]条",term):
             return None
         if not parts and not simple:
             return None
@@ -246,6 +269,10 @@ def parse(text,*,follow="",simple=False,prior_query=""):
         if search and ix==0 and _compact(part) in ("按回车","回车","回车搜索","按下回车","提交搜索"):
             continue
         step=_action(part)
+        if (step and step.kind=="find" and steps and steps[-1].kind=="search"
+                and "入口" in part and ix+1<len(parts) and re.match("进入|打开|点击",parts[ix+1])):
+            steps.append(Step("plan","，".join(parts[ix:])))
+            break
         if (step and step.kind=="activate" and not step.direction and
                 (steps and steps[-1].kind=="search" or not steps and follow=="search")):
             # "Enter the standard library reference" is a destination. A

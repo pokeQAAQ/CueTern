@@ -53,12 +53,31 @@ _SEARCH_FORMS=r"""(() => {
 })()"""
 _RESULTS=r"""function(term) {
  if(document.visibilityState!=='visible' || !document.body) return '';
- const title=document.title;
- const text=(document.querySelector('main,[role=main]')||document.body).innerText.slice(0,8000);
- if(/no results|did not match|找不到相关|没有找到|没有相关结果/i.test(text)) return 'empty';
- if(/searching\.\.\.|preparing search|正在搜索|搜索中/i.test(text.slice(0,180))) return '';
- return /search|results|搜索|查找|检索/i.test(title+' '+text.slice(0,250)) &&
-   (text.toLowerCase().includes(term.toLowerCase()) || document.querySelector('#search-results a[href]'))
+ const area=document.querySelector('#search-results,[data-search-results]');
+ const root=area||document.querySelector('main,[role=main]')||document.body;
+ const shown=e=>!e.closest('[hidden],[inert],[aria-hidden=true]') && e.getClientRects().length &&
+   getComputedStyle(e).visibility==='visible' && getComputedStyle(e).opacity!=='0';
+ if(!shown(root)) return '';
+ const text=root.innerText.trim().slice(0,8000);
+ if(!text) return '';
+ const loading=/searching\b|preparing search|正在搜索|搜索中|正在检索|加载中/i.test(text.slice(0,180));
+ const target=term.toLowerCase().replace(/\s+/g,'');
+ const includes=s=>s.toLowerCase().replace(/\s+/g,'').includes(target);
+ if(area) {
+   // Sphinx and other client-side indexes render an invisible heading
+   // permalink long before any results exist. Some stream useful rows
+   // while the heading still says "searching".
+   const rows=area.querySelectorAll('a[href]');
+   for(let i=0;i<Math.min(rows.length,300);i++){
+     const a=rows[i], href=(a.getAttribute('href')||'').trim();
+     if(!href || href==='#' || !shown(a) || a.closest('form,[download]')) continue;
+     const title=a.innerText.trim();
+     if(title && (!loading || includes(title))) return 'results';
+   }
+ }
+ if(loading) return '';
+ if(/no results|did not match|找不到相关|没有找到|没有相关结果|没有匹配到|未找到相关|无匹配结果/i.test(text.slice(0,500))) return 'empty';
+ return /search|results|搜索|查找|检索/i.test(document.title+' '+text.slice(0,250)) && includes(text)
    ?'results':'';
 }"""
 
@@ -116,11 +135,14 @@ async def search(browser,check,term):
     return await ready(browser,check,query=term)
 
 
+_TERM_FIELDS=frozenset(("q","s","query","search","keyword","keywords","wd"))
+
+
 def search_destination(page,forms,term):
     """A plain same-origin GET search. Never submit a page's hidden fields."""
     choices=set()
     for action,name in forms:
-        if not public_url(action) or not re.fullmatch(r"q|s|query|search|keyword|keywords|wd",name,re.I):
+        if not public_url(action) or name.lower() not in _TERM_FIELDS:
             continue
         uri=urlsplit(action)
         if (uri.scheme!="https" or uri.netloc!=urlsplit(page.url).netloc or uri.query or uri.fragment or
@@ -145,12 +167,34 @@ async def site_search(browser,check,page,term):
     result=await ready(browser,check)
     if (result.host!=page.host or parse_qs(urlsplit(result.url).query).get(name)!=[term]):
         raise WebError("站内搜索发生了跳转，没有重复提交。")
-    for _ in range(28):
+    return result,await wait_for_results(browser,check,term)
+
+
+async def wait_for_results(browser,check,term,*,seconds=18):
+    """Observe one submitted search, including on resume. Never submit it again."""
+    check()
+    initial=await browser.frame()
+    url=initial.get("url","")
+    if initial.get("loaderId")!=browser.document or not public_url(url):
+        raise PageChanged("站内搜索页面已经切换。")
+    params=parse_qs(urlsplit(url).query)
+    if not any(v==[term] and k.lower() in _TERM_FIELDS for k,v in params.items()):
+        raise PageChanged("站内搜索词已经改变，没有沿用原结果。")
+    deadline=time.monotonic()+seconds
+    delay=.12
+    while time.monotonic()<deadline:
         check()
         outcome=await browser.read(_RESULTS,argument=term)
-        if outcome:
-            return result,outcome
-        await asyncio.sleep(.18)
+        check()
+        if outcome in ("results","empty"):
+            current=await browser.frame()
+            check()
+            if (current.get("loaderId")!=initial["loaderId"] or
+                    current.get("url","").split("#")[0]!=url.split("#")[0]):
+                raise PageChanged("等待时搜索页面已经切换，未沿用原结果。")
+            return outcome
+        await asyncio.sleep(delay)
+        delay=min(.42,delay*1.25)
     raise WebError("站内搜索已提交，暂未核实结果。")
 
 

@@ -115,19 +115,29 @@ class Locate {
                 if(!bounds.Contains(center))continue;
                 var ancestor=n;
                 bool clipped=false;
+                bool proof=r.ContainsKey("proof") && (bool)r["proof"];
+                bool topLevel=false;
                 for(int level=0;level<24;level++){
                     ancestor=TreeWalker.ControlViewWalker.GetParent(ancestor);
-                    if(ancestor==null || Automation.Compare(root,ancestor))break;
+                    if(ancestor==null)break;
+                    if(Automation.Compare(root,ancestor)){topLevel=true;break;}
+                    if(proof){
+                        var kind=ancestor.Current.ControlType;
+                        if(kind==ControlType.List || kind==ControlType.ListItem || kind==ControlType.DataItem ||
+                           kind==ControlType.Tree || kind==ControlType.TreeItem || kind==ControlType.Edit ||
+                           kind==ControlType.Document || kind==ControlType.Menu || kind==ControlType.MenuItem ||
+                           kind==ControlType.Button || kind==ControlType.ComboBox){clipped=true;break;}
+                    }
                     if(!(bool)ancestor.GetCurrentPropertyValue(AutomationElement.IsScrollPatternAvailableProperty))continue;
                     var box=ancestor.Current.BoundingRectangle;
                     if(!box.IsEmpty && !box.Contains(center)){clipped=true;break;}
                 }
-                if(clipped)continue;
+                if(clipped || (proof && (!topLevel || e.ProcessId!=root.Current.ProcessId)))continue;
                 var name=e.Name??"";
                 var aid=e.AutomationId??"";
                 result.Add(new{role=e.ControlType.ProgrammaticName.Replace("ControlType.",""),
                     name=name.Length<=96?name:"",aid=aid.Length<=96?aid:"",secure=false,
-                    enabled=e.IsEnabled,x=rect.X,y=rect.Y,w=rect.Width,h=rect.Height});
+                    proof=proof && topLevel,enabled=e.IsEnabled,x=rect.X,y=rect.Y,w=rect.Width,h=rect.Height});
             }catch(ElementNotAvailableException){}
         }
         return h==GetForegroundWindow()?result:new List<object>();
@@ -194,6 +204,73 @@ class Locate {
         }
         return result;
     }
+    // A short-lived reference to one foreground editor. No Name, Value,
+    // document contents or selection crosses the pipe in the response.
+    sealed class Editor {
+        public IntPtr Hwnd;
+        public int Pid;
+        public string Runtime;
+        public AutomationElement Node;
+        public readonly string Token=Guid.NewGuid().ToString("N");
+        public readonly System.Diagnostics.Stopwatch Age=System.Diagnostics.Stopwatch.StartNew();
+    }
+    static Editor editor;
+    static bool SameEditor(Editor field,AutomationElement node){
+        if(node==null || field.Age.ElapsedMilliseconds>=30000 || GetForegroundWindow()!=field.Hwnd)return false;
+        var e=node.Current;
+        var type=e.ControlType;
+        if(type!=ControlType.Edit && type!=ControlType.ComboBox && type!=ControlType.Document)return false;
+        object password=node.GetCurrentPropertyValue(AutomationElement.IsPasswordProperty,true);
+        if(!(password is bool) || (bool)password || !e.IsEnabled || e.IsOffscreen ||
+           !e.HasKeyboardFocus || !e.IsKeyboardFocusable || e.ProcessId!=field.Pid ||
+           !Automation.Compare(node,field.Node) || RuntimeKey(node)!=field.Runtime)return false;
+        return BelongsTo(node,field.Hwnd) && GetForegroundWindow()==field.Hwnd;
+    }
+    static List<object> FieldProof(Dict r,bool compare){
+        var result=new List<object>();
+        Editor field=editor;
+        // Any error, focus loss or stale request invalidates this binding.
+        // Only a successful observation may keep it for another read.
+        editor=null;
+        try{
+            var hwnd=new IntPtr(Convert.ToInt64(r["hwnd"]));
+            if(hwnd==IntPtr.Zero || hwnd!=GetForegroundWindow())return result;
+            var node=AutomationElement.FocusedElement;
+            if(node==null)return result;
+            string expected=null;
+            if(compare){
+                if(field==null || field.Hwnd!=hwnd || (string)r["token"]!=field.Token ||
+                   (string)r["runtime"]!=field.Runtime || Convert.ToInt32(r["pid"])!=field.Pid)return result;
+                expected=r["expected"] as string;
+                if(expected==null || expected.Length>4000 || expected.IndexOf('\0')>=0)return result;
+            }else{
+                field=new Editor{Hwnd=hwnd,Node=node,Runtime=RuntimeKey(node),Pid=node.Current.ProcessId};
+                if(String.IsNullOrEmpty(field.Runtime) || field.Pid<=0)return result;
+            }
+            if(!SameEditor(field,node))return result;
+            object pattern;
+            string value=null;
+            if(node.TryGetCurrentPattern(ValuePattern.Pattern,out pattern)){
+                var current=((ValuePattern)pattern).Current;
+                if(current.IsReadOnly)return result;
+                if(compare)value=current.Value;
+            }else if(node.TryGetCurrentPattern(TextPattern.Pattern,out pattern)){
+                // Rich editors may expose TextPattern alone. A web document
+                // without affirmative evidence of editability is not a field.
+                var range=((TextPattern)pattern).DocumentRange;
+                object readOnly=range.GetAttributeValue(TextPattern.IsReadOnlyAttribute);
+                if(!(readOnly is bool) || (bool)readOnly)return result;
+                if(compare)value=range.GetText(expected.Length+1);
+            }else return result;
+            if(!SameEditor(field,AutomationElement.FocusedElement))return result;
+            if(compare){
+                if(value==null)return result;
+                result.Add(String.Equals(value,expected,StringComparison.Ordinal));
+            }else result.Add(new{pid=field.Pid,runtime=field.Runtime,token=field.Token});
+            editor=field;
+        }catch(Exception){return new List<object>();}
+        return result;
+    }
     static List<object> Read(Dict req){
         var lines=new List<object>();
         var lang=(string)req["lang"];
@@ -234,7 +311,8 @@ class Locate {
             try{
                 var r=json.Deserialize<Dict>(line);
                 string op=(string)r["op"];
-                object response=op=="ocr"?Read(r):op=="find"?Find(r):op=="scrollInfo"?ScrollInfo(r):op=="sameQuery" || op=="sameSearch"?SameQuery(r):
+                object response=op=="fieldFocus" || op=="sameField"?FieldProof(r,op=="sameField"):
+                    op=="ocr"?Read(r):op=="find"?Find(r):op=="scrollInfo"?ScrollInfo(r):op=="sameQuery" || op=="sameSearch"?SameQuery(r):
                     Probe((int)r["x"],(int)r["y"],op=="focus");
                 Console.WriteLine(json.Serialize(response));
             }catch(Exception e){Console.WriteLine(json.Serialize(new{error=e.GetType().Name}));}

@@ -17,7 +17,7 @@ from steer import key
 
 _JOIN=re.compile(r"(?:[,，。；;、]\s*)?(?:然后再?|接着再?|之后再?|接下来|最后再?|并且|再(?=打开|启动|切到|点击|点开|点一下|新建|搜|查|返回|放大|缩小|定位)|并(?=打开|启动|新建|搜|点击))[,，、\s]*|[；;]\s*|[,，]\s*(?=新建|新开|打开|启动|点击|点一下|搜索|查一下|定位地址栏|返回上一页|放大网页|缩小网页)")
 _SKIP=re.compile(r"不|别|除非|如果|假如|否则|条件|不要|取消|等一下|错了|改成|替换|先看|只说|告诉我|是否|怎么|请问|关闭(?!游戏公告|公告|弹窗|弹框|提示)|而是|先别|一旦|只要|或者|也许|不要|不能|[？?\n\r\\|｜]")
-_QUOTED=re.compile(r"「[^」]*」|“[^”]*”|‘[^’]*’|\"[^\"]*\"")
+_QUOTED=re.compile(r"「[^」]*」|『[^』]*』|“[^”]*”|‘[^’]*’|\"[^\"]*\"|'[^']*'")
 
 
 @dataclass(frozen=True)
@@ -32,7 +32,7 @@ def compile_steps(text,spoken=False):
     # Never turn part of a query or a quoted button name into a second command.
     if any(_JOIN.search(m[0]) for m in _QUOTED.finditer(text)):
         return None
-    if any(c in _QUOTED.sub("",text) for c in "“”‘’「」\""):
+    if any(c in _QUOTED.sub("",text) for c in "“”‘’「」『』\"'"):
         return None
     fragments=[t.strip(" \t,，。！!、；;") for t in _JOIN.split(text)]
     if not 2<=len(fragments)<=8 or not all(fragments):

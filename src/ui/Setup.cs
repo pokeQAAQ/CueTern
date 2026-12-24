@@ -235,7 +235,7 @@ sealed class Setup {
         string archive=Path.Combine(cache,"python.tar.gz");
         Report(1,"准备安装文件");
         FetchPython(archive);
-        string stage=Path.Combine(full,"app-0.3.0-"+Guid.NewGuid().ToString("N").Substring(0,8));
+        string stage=Path.Combine(full,"app-0.4.0-"+Guid.NewGuid().ToString("N").Substring(0,8));
         if(Directory.Exists(stage))throw new IOException();
         Directory.CreateDirectory(stage);
         Report(13,"正在解包本机运行环境");

@@ -17,6 +17,7 @@ import launch
 from decisions import title_close
 import desktop_scroll
 import motion
+from search_entry import safe_search_query
 
 
 @dataclass(frozen=True)
@@ -38,7 +39,7 @@ _KEYS={
 _PRIVATE=re.compile(r"密码|口令|验证码|密钥|身份证|银行卡|私钥|账号|手机号|账户|令牌|邮件|登录|密码框|key\b|token\b|password|secret\b|[0-9]{8,}",re.I)
 _MULTIPLE=re.compile(r"之后|然后|接着|并且|并打开|同时|顺便|接下来|再(?:点|开|按|把|找|查|打|发|输|搜|选|进|去|写)|帮我|然后再|告诉我|给我|是吗|能否|可否|不要|取消|别点|不用|如何|怎么|为什么|先别|看看能不能|别开|不需要|别再|如果|是否|需要你|不用了|算了")
 _BUTTON=re.compile(r"^(?:在(?:当前)?(?:屏幕|页面|窗口|界面)(?:上|里|中)?[,，]?)?(双击|点一下|点按|点击|单击|点开|点)(?:一下|那个|这个)?(?:(?:最|靠)?([上下左右])(?:面|边|侧|方)(?:的)?(?:那个|这个)?)?(.{1,45})$")
-_SEARCH=re.compile(r"^(?:(?:用|在)(?:默认)?(?:浏览器|edge|chrome)(?:浏览器)?(?:里|上|中)?[,，]?)?(?:然后|请|并且|顺便|并|再|帮我|接着|直接|去|上网|给我)*(?:搜一下|搜索一下|搜索|搜一搜|搜|查一下)(.{1,90})$",re.I)
+_SEARCH=re.compile(r"^(?:(?:用|在)(?:默认)?(?:浏览器|edge|chrome)(?:浏览器)?(?:里|上|中)?[,，]?)?(?:然后|请|并且|顺便|并|再|帮我|接着|直接|去|上网|给我)*(?:搜一下|搜索一下|搜索(?!框|栏|输入框)|搜一搜|搜(?!索)|查一下)(.{1,92})$",re.I)
 
 
 _PANEL=r"(?:当前|这个|这条|这层|那个|上面的|游戏里的|游戏内的)?(?:游戏|活动|系统)?(?:公告|弹窗|提示|弹框|通知|遮罩|浮层|广告|对话框)"
@@ -50,7 +51,7 @@ _DISMISS=re.compile(r"^(?:(?:点一下|点击|点|按下|关闭|关掉)?(?:"+_PA
 
 def parse(text,browser=False):
     raw=unicodedata.normalize("NFKC",text).strip(" \t。！!，,")
-    if len(raw)>140 or _PRIVATE.search(raw) or any(c in raw for c in '\t\n\r|"\\｜'):
+    if len(raw)>140 or _PRIVATE.search(raw) or any(c in raw for c in '\t\n\r|\\｜'):
         return None
     move=motion.parse(raw)
     if move:
@@ -61,6 +62,19 @@ def parse(text,browser=False):
         return None
     clean=re.sub(r"^((?:嗯|好的|请|你|帮我|给我|麻烦|先|直接|现在|我想|我要)[,， ]*)*","",raw)
     clean=re.sub(r"\s+","",clean)
+    # Validate the whole suffix before treating it as data. Questions and
+    # quoted literals may contain action verbs, but they are never actions.
+    if browser and (found:=_SEARCH.fullmatch(clean)):
+        from intents import original_tail
+        candidate=original_tail(raw,found[1])
+        # Normalize only for parsing. Keep the user's full-width punctuation
+        # and spaces inside a quoted literal when the source span is exact.
+        source=text.strip(" \t。！!，,")
+        tail=source[len(raw)-len(candidate):]
+        full=safe_search_query(tail if unicodedata.normalize("NFKC",tail)==candidate else candidate)
+        return Intent("search",full) if full else None
+    if '"' in raw:
+        return None
     if _MULTIPLE.search(clean) or re.search(r"[?？]|点错|点完|点过|点了|点好|点这里|点那里",clean):
         return None
     close=_DISMISS.fullmatch(clean)
@@ -70,17 +84,6 @@ def parse(text,browser=False):
         key=re.sub(r"^(?:帮我|请|把|给我|切换到|切到|转到|跳到|在浏览器里)*","",clean).removesuffix("吧")
         if key in _KEYS:
             return Intent("key",_KEYS[key])
-        found=_SEARCH.fullmatch(clean)
-        if found:
-            query=found[1].strip("「」‘’“”")
-            if (re.fullmatch(r"[a-zA-Z0-9\u3400-\u9fff_+()~\-]{1,65}",query)
-                    and not re.search(r"^(我的|我刚|本地|这个|刚才|上个|那个|当前|页面|文件|桌面|剪贴板|这里|那里|它$)|"
-                                      r"里面|并|以及|顺便|只需|翻译|并把|分析|点开|下载|打开|总结|截图|结果中|第一条|最上面|预览|最后|启动|不要|别搜|网站里|的页面",query)
-                    and not RISKY.search(query)):
-                from intents import original_tail
-                full=original_tail(raw,found[1]).strip("「」‘’“”")
-                if re.fullmatch(r"[ a-zA-Z0-9\u3400-\u9fff_+()~\-]{1,90}",full):
-                    return Intent("search",full)
     m=_BUTTON.fullmatch(clean)
     if m:
         label=re.sub(r"([”」’])(?:按钮|选项卡|图标|菜单项)$",r"\1",m[3]).strip("“”「」‘’")

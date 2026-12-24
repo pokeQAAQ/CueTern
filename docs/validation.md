@@ -1,5 +1,20 @@
 # Validation notes
 
+## Planning and completion checks
+
+Use the validation app directory produced by the test script. The editor check opens its own WPF form on the foreground desktop. The three online commands require a configured DeepSeek account and incur usage. They share generated task data and, for the desktop benchmark, generated screen images. The desktop input sink and research pages are in memory.
+
+```powershell
+.\python\python.exe -E -s -B -X utf8 panel\bench_fields.py --wpf
+.\python\python.exe -E -s -B -X utf8 panel\bench_goals.py --online --seed 1231
+.\python\python.exe -E -s -B -X utf8 panel\bench_goals.py --online --case 0 --seed 2013 --detour
+.\python\python.exe -E -s -B -X utf8 panel\bench_research.py --online --seed 12
+```
+
+On one Windows machine the editor fixture completed eleven checks against two editors, including whitespace differences, focus changes and refusal to read password or read-only inputs. A Flash run completed four randomized desktop cases in 6.06 to 11.16 seconds each. The cases exercise venue navigation, maintenance records, an archive and a draft field. Another run began from an incorrect map and recovered. This does not establish delivery in any chat application.
+
+In a separate text-only run the assistant opened the first three requested documents out of four, kept the readings and identified the highest value within that set. The fourth would have changed the answer. One run with seed 12 took 2.94 seconds and used four calls totaling 2,026 reported tokens. The browser fixture checks the requested destinations and verifies the answer against its generated data. Timings and model decisions vary.
+
 ## Public web acceptance
 
 The offline suite includes intent boundaries, interrupted navigation, changed input, obstructed cells, cancellation and win verification. The additional online check makes real requests to Bing, the selected Python documentation result and [Nifkit](https://nifkit.com/zh/minesweeper/). It disables the cloud planner, desktop capture and Windows input backend. Browser events target the private test window. Use this opt-in check after `scripts/test.ps1`.
@@ -84,7 +99,7 @@ A real-time replay of ten local speech fixtures on a Windows 11 laptop with an i
 ## Application tests
 
 - A clean installer run verifies Python imports, the pinned models, the voice detector and UIA provider startup.
-- The WPF `--check` mode runs a 97-stage synthetic interaction script off screen. It covers the active task title, progress questions, resumption and hang-up. Without personal test assets, the voice steps inject matching transcript events. An optional local run also tests actual audio decoding.
+- The WPF `--check` mode runs a 100-stage synthetic interaction script off screen. It covers the active task title, progress questions, a simulated narration echo, resumption and hang-up. Without personal test assets, the voice steps inject matching transcript events. An optional local run also tests actual audio decoding.
 - Synthetic desktop tests cover multi-step browser operations, changed address fields, late interrupts, exact controls, sensitive actions and screens that change while the button stays in the same place.
 - Hardware and software coverage is limited. A successful synthetic test does not establish recognition for a specific speaker, a real game session or all versions of a Windows application.
 

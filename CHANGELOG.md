@@ -1,5 +1,13 @@
 # Changelog
 
+## 0.4.0 · Plan the whole request
+
+- Added a shared text planning step for compound desktop and public web requests. Explicit local shortcuts still work without a model. The overlay shows the goal and the current step.
+- Separated search topics from instructions to select, read, compare and summarize. Ranked research tasks track distinct observed documents and keep the original result identities across navigation.
+- Replaced a game-specific web entry catalog with visible link selection, title and version checks, and bounded alternative searches. Existing local tools for supported applications and the solo puzzle board remain available.
+- Added local app identity matching, exact text checks on supported Windows editors and single-use handling for explicit text actions. The assistant now reports the cause of an incomplete action without repeating the input.
+- Fixed interrupted planning, in-flight corrections, progress narration echo and resumption after editing. Added synthetic desktop, browser and foreground Windows editor benchmarks.
+
 ## 0.3.0 · Live task titles and longer runs
 
 - Show a locally generated task title, current action, step and elapsed time in the compact overlay. Resume an active task after a spoken progress check while respecting explicit pauses, stops and hang-ups.

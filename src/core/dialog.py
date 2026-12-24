@@ -12,6 +12,7 @@ from freefall.brain.prompt import plain_note
 from economy import Meter
 from flow import Work
 from pace import enduring,caption
+import goal
 
 
 LONG = re.compile(r"然后|接着|最后|依次|分别|再(?:将|把|用|去|打|找|点|按|切|填|查|选|保)|并(?:且|启动|打开|搜|将|点|输|写|保|发)|\n\s*[2二][.、）)]|\bthen\b", re.I)
@@ -91,7 +92,14 @@ class Conversation:
 
     def submit(self, msg):
         text = msg.get("text", "").strip()[:4000]
+        prior=self.work.goal
         self.work.begin(self,msg)
+        # Keep the human-visible conversation. An unrelated instruction must
+        # not inherit tool output, failed steps or targets from a previous job.
+        if (text and prior and self.work.mode=="new" and not self.work.revise_window and
+                (self.status=="stopped" or (self.status in {"partial","error","unverified","limit"}
+                 and not goal.refers_back(text) and text!=prior))):
+            self.isolate()
         answering=self.status=="asked" and bool(re.fullmatch(
             r"(?:我|那|就|选|选择|点|要|第|\s)*[一二三四五六七八九十两\d]+(?:个|项|条|号)?[吧呀啊。！! ]*",text))
         if not self.caption or (self.work.mode=="new" and not answering):
@@ -128,6 +136,17 @@ class Conversation:
                      or enduring(self.work.goal) or (continuing and self.long))
         self.meter.configure(msg.get("profile"))
         self.status = "running"
+
+    def isolate(self,keep_current=False):
+        from flow import Recovery
+        self.work.recovery=Recovery()
+        self.work.click_guard=None
+        self.actions.clear()
+        self.requests=self.requests[-1:] if keep_current else []
+        self.replies.clear()
+        self.reply=self.last_question=""
+        self.plan=Checklist()
+        self.turns=0
 
     def prompt(self):
         if len(self.requests) == 1 and not self.spoken and not self.actions and not self.reply and not self.restored:
@@ -188,6 +207,7 @@ class Conversation:
                     plan=self.plan.state(), notes=self.plan.notes, live=self.live, long=self.long,
                     status=self.status, turns=self.turns, usage=self.meter.report(),
                     working_goal=clean(self.work.goal,4000),spoken_goal=self.spoken,
+                    effect=self.work.effect,
                     sequence=seq.index if seq else None,pending_input=bool(seq and seq.awaiting_field))
 
     @classmethod
@@ -213,6 +233,8 @@ class Conversation:
         dialog.recent=[pair for pair in dialog.recent if not (
             pair[0]=="question" and asks_permission(pair[1]))]
         dialog.work.restore(dialog,obj)
+        if obj.get("effect") in {"issued","observed"}:
+            dialog.work.effect=obj["effect"]
         dialog.caption=caption(dialog.work.goal)
         dialog.restored = True
         return dialog

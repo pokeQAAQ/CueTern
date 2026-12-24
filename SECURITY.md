@@ -6,7 +6,9 @@
 | --- | --- |
 | 麦克风音频 | 点击通话或测试麦克风才采集。声燕在内存中识别，桌面应用不把录音发往云端，不默认录音到文件。二次识别最多保留当前话语 24 秒的音频，未完成的复核可能在失效后短暂运行。 |
 | 任务文字 | 浮条的短标题由本机生成，可能含有目标名称。输入的文字、语音识别结果、执行上下文在需要模型规划时可能发给 DeepSeek。 |
-| 连续网页操作 | 实操时，支持的公开搜索把提取的搜索词发给必应。查找官方站点、文档或单机网页版时可能追加固定的类别词。网页和站内查询会访问相应站点及其子资源。单机扫雷访问 nifkit.com。指定红警 2 且未指定来源时，可能打开 game.chronodivide.com。网站能看到访问 IP、搜索词或页面请求等常规联网数据。 |
+| 任务拆解 | 复杂要求可能先触发一次纯文字的 DeepSeek 请求。包含任务文字、任务范围和必要的应用名或上次查询。此请求会替换识别出的引号内容。后续执行请求仍可能包含原文和截图。 |
+| 连续网页操作 | 实操时，支持的公开搜索把提取的搜索词发给必应。查找官方站点、文档或单机网页版时可能追加固定的类别词。网页和站内查询会访问相应站点及其子资源。单机扫雷访问 nifkit.com。网站能看到访问 IP、搜索词或页面请求等常规联网数据。 |
+| 编辑框核对 | Windows 辅助进程在本机检查焦点、窗口、控件身份，以及文字是否和预期一致。受支持的普通编辑框会在进程内读取字段值，比对接口只返回匹配结果。密码框和无法判断保护状态的控件不提供比对。 |
 | 网页模型规划 | 复杂任务可把剩余目标、原搜索词、站点域名、页面标题、部分可见文字、候选控件名称和近期操作摘要发给 DeepSeek。网页规划器按编号选择入口。搜索表单的内容、浏览器连接信息以及候选链接的完整地址不作为模型参数。页面文字本身可能含敏感信息。 |
 | 独立窗口 | 使用临时资料目录、专用进程管道和独立浏览会话。无需浏览器插件或远程调试端口。正常退出声燕时关闭该窗口并尝试清理临时目录。异常退出或文件占用可能留下文件。 |
 | 屏幕 | 本机应用控制可免截图。屏幕定位可能截取当前显示器的画面。使用云端规划时，屏幕图像及局部放大图可能被发送，包含同屏无关内容。预演也可能发送图像。 |
@@ -18,6 +20,8 @@
 DPAPI 不能阻止同一 Windows 账户下的其他进程读取和解密文件。移除本机密钥不会撤销云端凭据。如果密钥曾泄露，请在 [DeepSeek 平台](https://platform.deepseek.com/api_keys) 撤销并创建新密钥。服务商数据处理与账单受其条款约束。
 
 ## 使用边界
+
+- 对明确要求在指定应用、指定对象下发送的短文字，声燕可能直接操作真实的发送按钮。需要核对目标标题、空编辑框、输入原文和按钮。操作已发出但结果不明时不自动重发。屏幕出现内容不能证明对方已收到。请只在有权操作的环境中使用。
 
 - 先在没有敏感信息的窗口里预演。使用低权限的普通用户账户。实操能真实点击、输入和切换窗口，明确的操作会直接执行。声燕不弹二次确认框。按两次 Esc 可紧急停止。
 - 不建议在支付、签名、账号管理、密码管理器、医疗、生产系统或其他高风险界面使用。敏感动作保护存在误判可能，不能替代人工复核。
@@ -35,7 +39,9 @@ DPAPI 不能阻止同一 Windows 账户下的其他进程读取和解密文件�
 
 The desktop app processes microphone audio and generates short task titles locally. Recognized text, context and screenshots may be sent to DeepSeek for visual tasks, including preview. Keep unrelated and sensitive material off screen. Use your own key. Windows DPAPI protects the key and the latest checkpoint at rest for the current account. A process running under that account can still decrypt them. Remove a key in settings and separately revoke exposed keys with the provider.
 
-Public browser tasks can contact Bing, selected sites and their subresources. A search may use a fixed qualifier for official sources, documentation or browser games. Supported solo game requests can visit nifkit.com or game.chronodivide.com. Website operators see ordinary request data. Complex navigation may send the search phrase, remaining task, site names, page titles, visible excerpts, candidate labels and a short action history to DeepSeek. A visual fallback can also send images. Keep private data out of this window.
+An initial text-only planning request may include the user task, app name or earlier query. Quoted spans are masked for this call. Later actions can include the original text or images. Editor comparisons run locally. A supported explicit message request can press a real send button after checking the app, heading, body and target. An on-screen result does not establish delivery.
+
+Public browser tasks can contact Bing, selected sites and their subresources. A search may use a fixed qualifier for official sources, documentation or browser games. The supported solo puzzle can visit nifkit.com. Website operators see ordinary request data. Complex navigation may send the search phrase, remaining task, site names, page titles, visible excerpts, candidate labels and a short action history to DeepSeek. A visual fallback can also send images. Keep private data out of this window.
 
 Live mode performs actions without an additional confirmation dialog. Stop with two quick presses of Esc. After failed attempts in supported apps, CueTern may request official Microsoft, Google or MuMu help using fixed topics or article links. These providers see your network address and the requested topic. The lookup omits raw user instructions, images, credentials and local paths. The app extracts only recognized terms and verifies the foreground window again.
 

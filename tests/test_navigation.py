@@ -71,11 +71,11 @@ class Instructions(unittest.TestCase):
 
     def test_task_caption_updates_on_new_goal_not_answer(self):
         d=Conversation()
-        d.submit(dict(live=True,text="请打开浏览器，搜索红警2，然后开始游戏"))
-        self.assertEqual(d.caption,"查找并启动红警 2")
+        d.submit(dict(live=True,text="请打开浏览器，搜索风塔7，然后开始游戏"))
+        self.assertEqual(d.caption,"查找并启动风塔 7")
         d.complete("asked","是哪一项？")
         d.submit(dict(live=True,text="我选第2项"))
-        self.assertEqual(d.caption,"查找并启动红警 2")
+        self.assertEqual(d.caption,"查找并启动风塔 7")
         d.complete("done","ok")
         d.submit(dict(live=True,text="往下翻三页"))
         self.assertIn("三页",d.caption)
@@ -101,7 +101,7 @@ class Instructions(unittest.TestCase):
         self.assertIsNone(m.extend(19,170,20,180))
 
     def test_real_compound_goals_stay_in_the_owned_tab(self):
-        for s in ("打开浏览器，搜索红色警戒2，然后开始游戏直到胜利",
+        for s in ("打开浏览器，搜索航路谜题3，然后开始游戏直到胜利",
                   "搜索 Python 文档，进入标准库参考，告诉我这页的标题",
                   "搜索 Python 官方文档，打开官网，然后告诉我当前文档的版本号"):
             route=web_intent.parse(s)
@@ -189,10 +189,30 @@ class NavigationBoundaries(unittest.TestCase):
         report["text"]=view.title
         self.assertIsNone(agent._outcome("告诉我编号",True,False,view,t,report))
 
-    def test_catalog_is_exact_and_scope_limited(self):
-        self.assertIsNotNone(agent._source("红警 2"))
-        for s in ("红警 2 攻略","红警2多人对战","红警 2 修改版","其他游戏"):
-            self.assertIsNone(agent._source(s))
+    def test_only_matching_observed_results_are_candidates(self):
+        url="https://search.example.org/results"
+        target="https://games.example.org/play"
+        page=web_pages.Page(url,"结果",(("轨道谜城 4 单人网页版",target),))
+        view=ui.View(url,"doc",page.title,(),(),())
+        choices=agent._choices(page,view,agent.Trail(),"轨道谜城4 在线玩 网页版",True)
+        self.assertEqual([(c.control.href,c.source) for c in choices],[(target,"result")])
+        for s in ("轨道谜城 4 攻略","轨道谜城4多人对战","轨道谜城 4 修改版","其他游戏","轨道谜城40"):
+            self.assertEqual(agent._choices(page,view,agent.Trail(),s,True),[],s)
+        empty=web_pages.Page(url,"结果",())
+        self.assertEqual(agent._choices(empty,view,agent.Trail(),"轨道谜城 4",True),[])
+
+    def test_partial_item_numbers_do_not_override_explicitly_requested_products(self):
+        page=web_pages.Page("https://example.org/items","产品目录",())
+        wrong=[ui.Control(i+1,label,page.url+"/"+str(i),"link") for i,label in enumerate(
+               ("型号 A8-1016","型号 A8-101V","型号 A8-１０１．２","型号 BA8-101"))]
+        right=ui.Control(5,"产品 A8-101 详情",page.url+"/details","link")
+        for controls,expected in ((wrong,[]),(wrong+[right],[right])):
+            view=ui.View(page.url,"doc",page.title,(),tuple(controls),())
+            choices=agent._choices(page,view,agent.Trail(),"",False,requested=("A8-101",))
+            self.assertEqual([c.control for c in choices],expected)
+            results=web_pages.Page(page.url,"搜索结果",tuple((c.label,c.href) for c in controls))
+            choices=agent._choices(results,view,agent.Trail(),"型号",False,requested=("A8-101",))
+            self.assertEqual([c.control.href for c in choices],[c.href for c in expected])
 
 
 class CancelAndChange(unittest.IsolatedAsyncioTestCase):
@@ -319,18 +339,19 @@ class CancelAndChange(unittest.IsolatedAsyncioTestCase):
         b.navigate.assert_not_awaited()
 
     async def test_live_search_does_not_reenter_address_bar_after_partial(self):
-        j=make_job("打开浏览器，搜索红色警戒2，然后开始游戏直到胜利")
+        j=make_job("打开浏览器，搜索云岛漫游7，然后开始游戏直到胜利")
         web=web_tasks.WebTasks("unused",headless=True)
-        page=web_pages.Page("https://cn.bing.com/search?q=test","结果",(("网页版","https://example.org/"),))
-        target=web_pages.Page("https://game.chronodivide.com/","网页客户端",())
+        target=web_pages.Page("https://games.example.org/","网页客户端",())
+        item=ui.Control(4,"云岛漫游 7 单人网页版",target.url,"link")
+        page=web_pages.Page("https://search.example.org/results","结果",((item.label,target.url),))
         b=web.browser=NS(alive=True,headless=True,target="tab",document="doc",window=lambda:0,
               navigation=0,frame=AsyncMock(return_value=dict(loaderId="doc")),call=AsyncMock(),
-              navigate=AsyncMock(),start=AsyncMock())
+              navigate=AsyncMock(),read=AsyncMock(return_value=vars(item)),start=AsyncMock())
         def view(*args):
             if not b.navigate.await_count:
                 return ui.View(page.url,"doc",page.title,(),(),())
             return ui.View(target.url,"doc",target.title,("Locate original game assets",),(),())
-        model=NS(query=AsyncMock(return_value='{"action":"open","id":1}'))
+        model=NS(query=AsyncMock(return_value='{"scope":"web","topic":"云岛漫游7","aim":"win","constraints":[],"steps":["找到网页版","进入单机游戏","争取获胜"]}'))
         with (patch.object(worker,"send"),patch.object(worker.win32gui,"IsWindow",return_value=True),
               patch.object(worker.Job,"web_model",return_value=model),
               patch.object(web_pages,"search",new=AsyncMock(return_value=page)) as search,
@@ -350,4 +371,7 @@ class CancelAndChange(unittest.IsolatedAsyncioTestCase):
                 self.assertNotIn("https://",str(j.dialog.snapshot()))
             search.assert_awaited_once()
             model.query.assert_awaited_once()
+            self.assertEqual(search.await_args.args[2],"云岛漫游7 在线玩 网页版")
+            self.assertEqual(model.query.await_args.args[1],())
+            self.assertEqual([call.kwargs["argument"]["op"] for call in b.read.await_args_list],["locate","verify"])
             b.navigate.assert_awaited_once_with(target.url)

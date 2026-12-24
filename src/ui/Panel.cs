@@ -52,6 +52,7 @@ sealed partial class PanelApp {
     int voiceSeq=100000, checkId, callId, callTurn, ignoredTurn;
     bool inCall, connected, muted, speaking, reading, readInTest, audioTest, interruptedWork, resumeMuted;
     bool resumeAfterBrief;
+    int echoJob=-1;
     bool unfinished;
     int partialCount;
     Dict deferred;
@@ -83,6 +84,13 @@ sealed partial class PanelApp {
         }
     }
     bool Briefing(){return reading && resumeAfterBrief && paused && !stopRequested;}
+    void ContinueAfterBrief(){
+        // Send the voice turn too, so the worker can reject a newer interruption
+        // that has already reached the microphone but not the UI.
+        if(ready && !closing && inCall && connected && !muted && !speaking &&
+           paused && !fresh && !active && !stopping && !waiting && !stopRequested &&
+           !pointing && !pinned && !settings && input.Text.Length==0)Submit(true,"");
+    }
     static string Duration(TimeSpan time){
         return time.TotalHours>=1?((int)time.TotalHours)+time.ToString(@"\:mm\:ss"):time.ToString(@"mm\:ss");
     }
@@ -425,6 +433,7 @@ sealed partial class PanelApp {
             previous=request-1,handback=handback});
     }
     void Pause(){
+        echoJob=-1;
         if(assisting && !active){
             watching=false;Write(new{op="assist_pause",id=id});State("已暂停","#A7580B");
             Progress("不再自动继续。说「继续」或补充新要求。");Update();return;
@@ -583,7 +592,7 @@ sealed partial class PanelApp {
                     State(state,trouble?"#E64343":"#19AD63");
                     if(text!=last && text!="done")Add(text);
                     if(text!="done")Receipt(text,trouble);
-                    Progress(trouble?"请检查结果，可补充要求":!live?"预演结束，未操作键鼠":"本次操作已结束");
+                    Progress(trouble?(String.IsNullOrWhiteSpace(text)?"暂时无法核实结果":text):!live?"预演结束，未操作键鼠":"本次操作已结束");
                 }
                 Update();
                 if(resumeMuted){
@@ -741,6 +750,7 @@ sealed partial class PanelApp {
         if(Write(new{op="call_start",call=callId,live=live,testAudio=test && audioTest}) && GetForegroundWindow()==handle)BackTo(target);
     }
     void DiscardPhrase(){
+        echoJob=-1;
         if(!inCall || (!speaking && deferred==null))return;
         ignoredTurn=callTurn;speaking=false;deferred=null;
         Write(new{op="call_discard",call=callId});
@@ -774,6 +784,7 @@ sealed partial class PanelApp {
         Progress("通话已结束，麦克风已关闭。");Update();
     }
     void CancelReading(){
+        echoJob=-1;
         resumeAfterBrief=false;
         if(!reading)return;
         reading=false;narration++;
@@ -874,18 +885,18 @@ sealed partial class PanelApp {
             return;
         }
         if(stage=="read_done"){
-            if(!reading || Convert.ToInt32(e["serial"])!=narration)return;
+            if(!reading || turn!=callTurn || Convert.ToInt32(e["serial"])!=narration)return;
             reading=false;
-            bool go=resumeAfterBrief && turn==callTurn && paused && !waiting && !stopRequested &&
-                !speaking && connected && !muted && !pointing && !settings && input.Text.Length==0;
+            bool go=resumeAfterBrief;
             resumeAfterBrief=false;
             if(test && (bool)e["ok"])readInTest=true;
             IdleTranscript();CallStatus();
-            if(go)Submit(true,null,"");
+            if(go)ContinueAfterBrief();
             if(test)TestStep("read_done","");
             return;
         }
         if(stage=="reconnecting"){
+            echoJob=-1;
             connected=speaking=reading=resumeAfterBrief=false;reconnecting=true;lastVoiceHint="";
             deferred=null;Transcript(text);CallStatus();Update();return;
         }
@@ -907,7 +918,10 @@ sealed partial class PanelApp {
                 if(turn==callTurn)return;
                 // A follow-up can arrive while the first progress answer is
                 // being read. Both asides belong to the same running task.
-                interruptedWork=(active && !stopping) || Briefing();
+                // The microphone stops playback before it can classify an echo.
+                // Only this turn interrupting a progress report can resume it.
+                echoJob=Briefing()?id:-1;
+                interruptedWork=(active && !stopping) || echoJob==id;
                 if(reading){reading=resumeAfterBrief=false;narration++;}
                 callTurn=turn;speaking=true;deferred=null;
                 if(active)Progress("正在听你说，已请求暂停上一步");
@@ -923,8 +937,12 @@ sealed partial class PanelApp {
                 Progress("正在打开"+e["name"]+"，可以继续说");
                 if(e.ContainsKey("target"))BackTo(new IntPtr(Convert.ToInt64(e["target"])));
             }else if(stage=="echo"){
+                bool go=echoJob==id;
+                echoJob=-1;
                 speaking=false;IdleTranscript();Update();
+                if(go)ContinueAfterBrief();
             }else if(stage=="final" || stage=="unclear"){
+                echoJob=-1;
                 speaking=false;
                 if(stage=="final")ApplyVoice(e);
                 else {lastVoiceHint="没听清，请再说一次";Transcript(text);}
@@ -949,8 +967,8 @@ sealed partial class PanelApp {
         On("Mute",ToggleMute);On("MiniMute",ToggleMute);
         On("Hangup",Hangup);On("MiniEnd",Hangup);
         w.PreviewKeyDown+=delegate(object s,KeyEventArgs e){
-            if(e.Key==Key.Escape && (settings || pointing || reading)){
-                e.Handled=true;if(reading)CancelReading();else if(pointing)TogglePin();else OpenSettings();
+            if(e.Key==Key.Escape && (settings || pointing || reading || echoJob==id)){
+                e.Handled=true;if(reading || echoJob==id)CancelReading();else if(pointing)TogglePin();else OpenSettings();
             }else if(e.Key==Key.M && !e.IsRepeat){
                 if(Keyboard.Modifiers==ModifierKeys.Control){e.Handled=true;Microphone();}
                 else if(Keyboard.Modifiers==(ModifierKeys.Control|ModifierKeys.Shift)){e.Handled=true;Hangup();}
@@ -995,7 +1013,7 @@ sealed partial class PanelApp {
             left=w.Left+w.Width/2 < work.Left+work.Width/2;top=w.Top;Dock(true);
         };
         input.TextChanged+=delegate{
-            if(reading && input.Text.Length>0)CancelReading();
+            if((reading || echoJob==id) && input.Text.Length>0)CancelReading();
             if(active && input.Text.Length>0 && !test)Pause();
             Update();
         };
@@ -1398,8 +1416,29 @@ sealed partial class PanelApp {
         }else if(phase==96 && kind=="fixture"){
             if(!active || !mini || !inCall || !taskCaption.Contains("Python") || text.Contains("做到哪一步"))
                 throw new Exception("progress did not resume goal");
-            phase++;Hangup();
-        }else if(phase==97 && kind=="end"){
+            phase++;Sample("现在做到哪一步了");
+        }else if(phase==97 && kind=="brief"){
+            if(!Briefing())throw new Exception("missing second progress report");
+            // Replace the fixture's normal completion with a cancellation that
+            // arrives just before the interrupt. Keep the real worker turn.
+            phase++;narration++;
+            CallEvent(new Dict{{"id",callId},{"stage","read_done"},{"turn",callTurn+1},{"serial",narration},{"ok",false}});
+            Sample("播报回声");
+        }else if(phase==98 && kind=="call_start"){
+            phase++;
+            CallEvent(new Dict{{"id",callId},{"stage","echo"},{"turn",callTurn}});
+            if(!active || paused || speaking)throw new Exception("echo stalled progress");
+        }else if(phase==99 && kind=="fixture"){
+            if(!active || !inCall || !text.Contains("Python") || text.Contains("播报回声"))
+                throw new Exception("echo replaced task");
+            phase++;Sample("现在做到哪一步了");
+        }else if(phase==100 && kind=="brief"){
+            if(!Briefing())throw new Exception("missing progress before editing");
+            CallEvent(new Dict{{"id",callId},{"stage","start"},{"turn",callTurn+1}});
+            input.Text="修改要求";input.Clear();
+            CallEvent(new Dict{{"id",callId},{"stage","echo"},{"turn",callTurn}});
+            if(active || !paused || speaking)throw new Exception("echo resumed after editing");
+            Hangup();
             if(active || waiting || paused || inCall)throw new Exception("unexpected resume");
             FinishTest("ok");
         }

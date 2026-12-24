@@ -20,7 +20,7 @@ _BROWSER=re.compile(r"^(?:在|使用|用|进入|打开|启动|开启)?\s*(?:默�
                     r"(?:浏览器|网页|(?:Edge|Chrome|谷歌|必应)\s*(?:浏览器)?)(?:里|上|中)?\s*"
                     r"(?=$|搜索|查找|搜一下|找一下|查一下|找到|帮我)",re.I)
 _SEARCH=re.compile(r"^(?:继续|接着)?(?:联网|上网|网上|在网上)?(?:查找一下|搜索一下|搜一搜|搜一下|搜索|搜|查一下|找到|查找|找一下)\s*")
-_WRITE=re.compile(r"输入(?!框|法|设备)|填写|粘贴|键入|写入|写下|写到|写在|记到|记在|复制|发送|发给|发消息|发短信|发邮件")
+_WRITE=re.compile(r"输入(?!框|法|设备)|填写|填入|粘贴|键入|写入|写下|写到|写在|记到|记在|复制|发送|发给|发消息|发短信|发邮件|发一?(?:条|个|段|句)|发(?:个)?通知|发到")
 _CORRECTION=re.compile(r"(?:^|[,。]\s*)(?:我说的是|我要的是|我想要的是|改成|改为|换成|换到|改用)\s*([^,。]+)")
 _HIDDEN=re.compile(r"[\u200b-\u200f\u202a-\u202e\u2066-\u2069\ufeff]+")
 _LONG=re.compile(r"直到|一直|持续|批量|全部|所有|每一|依次|复杂任务|最终|完成为止|取得胜利|获胜|通关|从头到尾|一个个|一一检查|逐一")
@@ -79,6 +79,13 @@ def caption(goal):
         parts.pop(0)
     main=parts[0] if parts else s
     main=_PREFIX.sub("",_BROWSER.sub("",main)) or main
+    main=re.sub(r"^(?:在|从)?(?:当前|这个|该)(?:窗口|页面|应用|屏幕|界面)(?:中|里|上)?(?=找到|查找|打开|查看|查阅)","",main) or main
+    if len(parts)>1 and re.match("找到|查找|查看",main):
+        output=re.fullmatch(r"(?:告诉我|读出|读取|核实|查明|显示)(?:它的|对应的|该项的)?([^，。!?]{2,9})",parts[-1])
+        if output and not _PRIVATE.search(output[1]):
+            topic=re.sub("^(?:找到|查找|查看)","",main).partition("的")[0]
+            if topic and len(topic)<12:
+                return shorten("查看"+topic+" · "+output[1])
     if len(parts)>1 and _SEARCH.fullmatch(main) and parts[1].startswith(("打开","进入","点开","启动")):
         parts.pop(0)
         main=parts[0]

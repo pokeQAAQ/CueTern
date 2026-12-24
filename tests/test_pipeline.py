@@ -1,6 +1,7 @@
 """Exercise actual jobs, planner, safety gate, executor and capture on an isolated toy desktop."""
 import asyncio
 import contextlib
+import json
 import unittest
 from unittest.mock import patch,Mock,AsyncMock
 from types import SimpleNamespace as NS
@@ -18,7 +19,13 @@ class Synthetic:
     def __init__(self):
         self.calls=[]
         self.scripts=[]
+        self.goals=[]
+        self.outline="{}"
     async def stream(self,messages,**kw):
+        if messages[0].content==w.goal.INSTRUCTIONS:
+            self.goals.append(messages)
+            yield self.outline
+            return
         self.calls.append(messages)
         if not self.scripts:
             raise AssertionError("An unexpected model request was attempted")
@@ -45,6 +52,7 @@ class Pipeline(unittest.IsolatedAsyncioTestCase):
         self.enterContext(patch.object(w.PanelBrain,"acting",return_value=contextlib.nullcontext()))
         self.enterContext(patch.object(w,"get_provider",return_value=self.provider))
         self.enterContext(patch.object(w,"credential",return_value=True))
+        self.mentioned=self.enterContext(patch.object(w.app_windows,"mentioned",return_value=""))
         self.enterContext(patch.object(w,"UserInputMonitor",return_value=NS(start=lambda:NS(
                 idle_for=lambda:10,error=None,stop=lambda:None))))
         self.enterContext(patch.object(w,"GuardedInput",return_value=self.dry))
@@ -78,6 +86,113 @@ class Pipeline(unittest.IsolatedAsyncioTestCase):
         await asyncio.wait_for(j.finish(),8)
         self.assertFalse({"confirm","dismiss"}.intersection(name for name,_ in self.records))
         return j
+
+    async def test_unseen_application_plan_to_readback(self):
+        self.mentioned.return_value="青岚台"
+        checks=[]
+        async def ui(req):
+            if req["op"]=="focus":
+                return [dict(field(150,110,name="备注",aid="remarks"),runtime="1.8",pid=700)]
+            if req["op"]=="fieldFocus":
+                return [dict(runtime="1.8",pid=700,token="c"*32)]
+            if req["op"]=="sameField":
+                checks.append(req["expected"])
+                return [req["expected"]=="Ａ  乙，B"]
+            return []
+        self.provider.outline=json.dumps(dict(scope="desktop",topic="",app="青岚台",aim="edit",
+             steps=["核对备注输入框","填入指定文字","核对未提交状态"],constraints=["不要提交"],check="已填入但未提交"))
+        self.provider.scripts=[
+            'note "完成｜1｜备注框已获得焦点"\ntype "A乙,B"\n',
+            'note "完成｜2｜文字与指定内容相符"\nnote "完成｜3｜仍停在编辑界面"\ndone "已经填好，保留草稿。"\n']
+        with (patch.object(locator.Native,"ask",side_effect=ui),
+              patch.object(w.app_windows,"ensure",new=AsyncMock(return_value=WIN)) as focus,
+              patch.object(w.app_windows,"matches",return_value=True)):
+            j=await self.run_job("在青岚台的备注框里输入「Ａ  乙，B」，不要提交")
+        self.assertEqual(j.dialog.status,"done",self.records[-10:])
+        focus.assert_awaited_once_with(j,"青岚台")
+        self.assertTrue(j.strategy.learned)
+        self.assertEqual(len(self.provider.goals),1)
+        self.assertNotIn("乙",self.provider.goals[0][1].content)
+        self.assertEqual(j.dialog.plan.done,3)
+        self.assertEqual(checks,["Ａ  乙，B"])
+        self.assertIn("不要提交",self.provider.calls[0][-1].content)
+        self.assertFalse(any(e.kind=="key_down" for e in self.dry.posted))
+        self.assertEqual("".join(e.text for e in self.dry.posted if e.kind=="unicode"),"Ａ  乙，B")
+        progress=[v["text"] for k,v in self.records if k=="progress"]
+        self.assertLess(progress.index("正在理解你的目标，拆分步骤"),progress.index("正在定位 青岚台"))
+        self.assertIn("已核对输入内容",progress)
+
+    async def test_no_input_when_a_named_window_loses_focus(self):
+        self.mentioned.return_value="鹭岛台"
+        self.provider.outline=json.dumps(dict(scope="desktop",app="鹭岛台",topic="",aim="edit",
+             steps=["找到备注框","填写文字"],constraints=[]))
+        self.provider.scripts=['type "青松"\n','type "青松"\n','type "青松"\n','type "青松"\n']
+        with (patch.object(w.app_windows,"ensure",new=AsyncMock(return_value=WIN)),
+              patch.object(w.app_windows,"matches",side_effect=[True,True,False,False,False,False])):
+            j=await self.run_job("在鹭岛台备注里填写「青松」")
+        self.assertFalse(self.dry.posted)
+        self.assertNotEqual(j.dialog.status,"done")
+
+    async def test_editor_mismatch_interrupts_later_commands(self):
+        async def ui(req):
+            if req["op"]=="focus":
+                return [dict(field(150,110,name="编辑",aid="note"),runtime="1.8")]
+            if req["op"]=="fieldFocus":
+                return [dict(runtime="1.8",pid=71,token="e"*32)]
+            if req["op"]=="sameField":
+                return [False]
+            return []
+        self.provider.scripts=['type "松林"\npress tab\n','done "编辑框里另有内容。"\n']
+        with patch.object(locator.Native,"ask",side_effect=ui):
+            j=await self.run_job("在这个编辑框输入「松林」，然后按 Tab")
+        self.assertFalse(any(e.kind=="key_down" for e in self.dry.posted))
+        self.assertEqual("".join(e.text for e in self.dry.posted if e.kind=="unicode"),"松林")
+        self.assertTrue(any("不要重复输入" in m.content for m in self.provider.calls[-1]))
+
+    async def test_literal_one_time_action_end_to_end_on_a_memory_surface(self):
+        # DryRunBackend is the only sink. A real app or UIA session is forbidden.
+        self.mentioned.return_value="鹭岛台"
+        self.fields=[dict(field(723,535,name="发送",aid="sendButton",role="Button"),pid=908,w=110,h=41)]
+        template=dict(enabled=True,secure=False,proof=True,x=440,y=63,w=170,h=32,role="Text")
+        self.provider.outline=json.dumps(dict(scope="desktop",topic="",app="鹭岛台",aim="other",
+            steps=["核对对象","填写原文","检查结果"],constraints=[]))
+        self.provider.scripts=[
+            'type "晚间读书会"\n',
+            'note "完成｜1｜标题对应目标"\ntype "明天见"\n',
+            'note "完成｜2｜看到输入文字"\nnote "目标｜发送"\nclick 650 794\n',
+            'note "完成｜3｜下方出现新文字"\ndone "操作已完成。"\n']
+        def clicked():
+            return [e for e in self.dry.posted if e.kind=="mouse_down"]
+        async def ui(req):
+            finding=len(self.provider.calls)==1
+            if req.get("proof"):
+                rows=[dict(template,name="晚间读书会")]
+                if clicked():
+                    rows.append(dict(template,name="明天见",y=282))
+                return rows
+            if req["op"]=="focus":
+                if finding:
+                    return [dict(field(45,25,name="搜索",aid="searchBox"),runtime="1.5",pid=908,searchRole=True)]
+                return [dict(field(366,442,name="编辑文字",aid="notes"),runtime="1.8",pid=908,w=472,h=82)]
+            if req["op"]=="fieldFocus":
+                return [dict(runtime="1.5" if finding else "1.8",pid=908,token="a"*32)]
+            if req["op"]=="sameField":
+                actual="".join(e.text for e in self.dry.posted if e.kind=="unicode")
+                if not finding:
+                    actual=actual.removeprefix("晚间读书会")
+                return [actual==req["expected"]]
+            return await self.ui(req)
+        with (patch.object(locator.Native,"ask",side_effect=ui),
+              patch("field_action.root_at",return_value=WIN),
+              patch.object(w.app_windows,"ensure",new=AsyncMock(return_value=WIN)),
+              patch.object(w.app_windows,"matches",return_value=True)):
+            j=await self.run_job("在鹭岛台的晚间读书会里发送「明天见」")
+        self.assertEqual(j.dialog.status,"done",self.records[-9:])
+        self.assertEqual(j.dialog.work.effect,"observed")
+        self.assertEqual("".join(e.text for e in self.dry.posted if e.kind=="unicode"),"晚间读书会明天见")
+        self.assertEqual(len(clicked()),1)
+        self.assertFalse(any(e.kind=="key_down" for e in self.dry.posted))
+        self.assertNotIn("明天见",j.dialog.reply)
 
     def scrolling_window(self,after=3):
         async def view(req):

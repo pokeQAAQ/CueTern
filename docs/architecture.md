@@ -39,6 +39,16 @@ Short Windows speech prompts are rendered in a separate process. Prompt text and
 
 Only the current phrase is eligible for a secondary recognition pass, up to 24 seconds of PCM. The recognizer uses the natural tail of the utterance. If the result arrives too late, the streaming transcript remains available. Negations, ordinals and consequential actions receive additional checks. There is no continuous upload of audio.
 
+## From a request to a result
+
+For a compound request, the worker derives an initial scope from the user’s own words. If available, the selected model receives a short text-only prompt with quoted spans masked. The response budget for this step is 280 tokens. The request times out after nine seconds. A new instruction replaces an unfinished outline. A progress question can resume an interrupted planning request or reuse a finished outline.
+
+The outline describes a topic, target application, constraints, subgoals and an observable result. Each application name and search topic must be grounded in the user’s words. A suggested expansion of a Chinese abbreviation can corroborate a visible title. The program checks the letter order and uses the original version number. The outline supplies no URL, input payload, action permission or coordinates. Explicit shortcuts keep their local path.
+
+For public comparisons, the browser keeps the original result identities and a short per-document record of verified excerpts. It ignores fragments and common tracking parameters when counting sources. Ranked choices can advance locally. After the last required source the model can answer directly using the excerpts. This checks provenance, coverage and numeric identifiers. The assistant can still misunderstand the text or reach an incorrect conclusion.
+
+The desktop path uses process identity, visible controls and a fresh focus check. A supported text action can bind the current object, an ordinary writable editor and a button. Before a final action, it checks the editor a second time. If interrupted, it obtains a new binding in the same session. An issued action can only be observed on continuation. A restored task never receives the old editing capability.
+
 ## Action boundaries
 
 The web route extracts a query and the requested follow-up steps from a fresh user instruction. It starts a temporary Edge or Chrome process using inherited Windows pipes and a dedicated browser context. The worker opens its own blank target, checks the context identifier and runs fixed readers in an isolated JavaScript world. User strings reach these functions through serialized arguments. Browser controls never evaluate code returned by a model. The worker rejects non-web URLs and disables downloads in its context.

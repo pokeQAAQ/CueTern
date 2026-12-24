@@ -203,6 +203,11 @@ def click_allowed(job,cmd,v):
         return hit.method!="局部复核" or game_window(job.locator.last_window) or bool(
             _OVERLAY.search(job.request) or re.search("关[闭掉]|点.*叉",job.request))
     if danger or v.force:
+        action=getattr(job,"field_action",None)
+        if (action and action.button is cmd and not job.kill.stopped
+                and (only_score(v) or v.action=="allow" or v.reason=="target consequence")
+                and action.eligible(job,cmd,hit)):
+            return True
         return bool(single and hit.method in {"控件","窗口控件"} and data.get("enabled")
                     and job.locator.bound==job.locator.last_window
                     and named_action(request(job),actual) and key(actual)==name)
@@ -229,6 +234,24 @@ class AutomaticGate(SafetyGate):
         if v.action=="deny" or not self.live:
             return v
         job=self.job
+        if (getattr(job,"field_action",None) and cmd.verb in {"press","hold"}
+                and (set(cmd.args.get("keys",()))|{cmd.args.get("key")}) & {"return","enter"}):
+            # A single verified button is the only terminal action in this flow.
+            return replace(v,action="deny",reason="unverified shortcut",confirmed=False)
+        if getattr(job,"draft",False):
+            # "Fill only" also constrains later model turns. A control or a
+            # keyboard shortcut can both submit a form, even at a low score.
+            blocked=(cmd.verb in {"press","hold"} and
+                     bool((set(cmd.args.get("keys",()))|{cmd.args.get("key")}) & {"return","enter"}))
+            if cmd.verb in ("click","double"):
+                evidence=grounded(job)
+                if evidence:
+                    label=" ".join((evidence.label or "",(evidence.element or {}).get("name") or "",
+                                    (evidence.element or {}).get("aid") or ""))
+                    blocked=bool(re.search(r"发[送表布出]|提交|上传|投递|分享|确认提交|submit|send|publish|upload|share",
+                                           label,re.I) or _AMBIGUOUS.fullmatch(key(evidence.label or "")))
+            if blocked:
+                return replace(v,action="deny",reason="draft only",confirmed=False)
         if (cmd.verb=="scroll" and getattr(job,"scroll_ticket",None) and not job.kill.stopped
                 and not self.held_keys() and not self.mouse_held() and only_score(v)
                 and cmd.args.get("dx")==0 and cmd.args.get("dy")==job.scroll_ticket.amount):
