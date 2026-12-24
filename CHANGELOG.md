@@ -1,5 +1,13 @@
 # Changelog
 
+## 0.1.1 · Hands-free actions and recovery
+
+- Removed CueTern action confirmations, one-time approval phrases and the corresponding pending voice state.
+- Kept genuine choices between ambiguous targets. Added automatic recovery for requests to repeat a command or click a button manually.
+- Distinguished in-app announcements from the window close button and added directional dismissal commands.
+- Added bounded first-party help lookup, cancellation on voice interruption, and a foreground-checked MuMu back action.
+- Preserved stop controls, password-field checks, denied actions and partial progress accounting.
+
 ## 0.1.0 · First public preview
 
 - Introduced CueTern, an independently maintained Windows x64 desktop overlay derived from Freefall.

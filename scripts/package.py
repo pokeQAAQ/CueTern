@@ -12,7 +12,7 @@ MODULES={
     "voice":"duplex phone live_asr speech voicegate steer proofread microphone speaker",
     "vision":"locator cooperate",
     "agent":"economy intents pilot decisions native_tasks sequence",
-    "integrations":"mumu launch gpu noca_bridge noca_host",
+    "integrations":"mumu launch gpu guides noca_bridge noca_host",
 }
 
 

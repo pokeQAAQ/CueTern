@@ -37,7 +37,7 @@ sealed partial class PanelApp {
     readonly Stopwatch elapsed = new Stopwatch();
     readonly bool test;
     readonly DispatcherTimer timer = new DispatcherTimer();
-    IntPtr handle, target, confirmTarget;
+    IntPtr handle, target;
     Process worker;
     bool ready, active, paused, live, fresh=true, mini, left, closing, hotkey, waiting, stopping;
     int id, phase, unknown, calls, zooms;
@@ -58,7 +58,7 @@ sealed partial class PanelApp {
     readonly Stopwatch pinTime=new Stopwatch();
     string tier="auto";
     readonly List<string> actions = new List<string>();
-    string token="", phrase="", last="", error="";
+    string last="", error="";
     double top;
     T Get<T>(string name) where T : class {return (T)w.FindName(name);}
     Button Btn(string name){return Get<Button>(name);}
@@ -92,7 +92,6 @@ sealed partial class PanelApp {
         else if(reading)s="可以直接插话";
         else if(inCall && !connected && !muted)s=reconnecting?"正在重连麦克风…":"正在连接…";
         else if(inCall && !muted && lastVoiceHint.Length>0)s=lastVoiceHint;
-        else if(token!="")s="说或输入「"+phrase+"」";
         else if(waiting)s=assisting?"我在等这一步":inCall && !muted?"直接说出选择":"输入回答";
         else if(paused)s=inCall && !muted?"已暂停，直接说继续":"已暂停";
         else if(active)s=compactLine.Length>0?compactLine:"正在执行…";
@@ -139,7 +138,7 @@ sealed partial class PanelApp {
         Show("Example1",!inCall);Show("Example2",!inCall);Show("ExLine",!inCall);
         Show("CallExample",inCall);
         Show("Hint",input.Text.Length==0);
-        Label("Hint").Text=token!=""?"说或输入「"+phrase+"」，也可取消":assisting?"告诉我下一步，或说「你自己处理」":waiting?(inCall && !muted?"说出答案，或在这里打字":"输入回答，或点选上面的选项"):inCall?"也可以打字，按 Enter 发送":fresh?"输入任务，按 Enter 发送":"补充要求，或直接说新任务";
+        Label("Hint").Text=assisting?"告诉我下一步，或说「你自己处理」":waiting?(inCall && !muted?"说出答案，或在这里打字":"输入回答，或点选上面的选项"):inCall?"也可以打字，按 Enter 发送":fresh?"输入任务，按 Enter 发送":"补充要求，或直接说新任务";
         Label("Greeting").Text=inCall?(muted?"麦克风已静音":connected?"我在听。":"正在接通…"):"从哪一步开始？";
         Label("Intro").Text=inCall?(muted?"可以继续打字，解除静音后就能接着说。":"说完直接开始，随时可以插话改要求。"):live?"点「通话」直接说，我会操作电脑。":"预演只看屏幕，不操作鼠标和键盘。";
         input.Height=inCall?(hasText?45:29):66;
@@ -153,7 +152,7 @@ sealed partial class PanelApp {
         Show("MiniMute",inCall);
         Show("MiniEnd",inCall);
         Show("MiniArmed",inCall && !muted && connected);
-        Show("Pause",(active || paused) && token=="" && !stopping);
+        Show("Pause",(active || paused) && !stopping);
         Show("Replay",canReplay);
         Btn("Expand").ToolTip=pointing?"取消标记":inCall?"展开通话与任务":"展开 CueTern";
         Btn("Pin").IsEnabled=ready && !stopping;
@@ -281,7 +280,7 @@ sealed partial class PanelApp {
         CancelReading();DiscardPhrase();
         settings=details=false;Update();w.Activate();
         {
-            if(token=="")Pause();var field=mini?Get<TextBox>("MiniInput"):input;
+            Pause();var field=mini?Get<TextBox>("MiniInput"):input;
             field.Focus();field.CaretIndex=field.Text.Length;
         }
     }
@@ -324,7 +323,7 @@ sealed partial class PanelApp {
     void Failed(string message){
         ready=false;checkId=0;
         ClearCall();
-        active=paused=stopping=waiting=assisting=watching=false;token="";
+        active=paused=stopping=waiting=assisting=watching=false;
         State("已断开","#D54B42"); Add(message); Update();
         try{worker.StandardInput.Close();}catch{}
         if(test)FinishTest(message);
@@ -365,14 +364,6 @@ sealed partial class PanelApp {
             KeyStatus(inCall?"未发送疑似密钥。请先挂断，再填写密钥。":"未发送疑似密钥。请在此处单独填写。");
             return;
         }
-        if(token!="" && spoken==null && selection==null && !resume){
-            if(text==phrase || text=="取消" || text=="拒绝" || text=="不要"){
-                input.Clear();Keyboard.ClearFocus();Answer(text==phrase,text,false);return;
-            }
-            if(text.StartsWith("确认") || text=="同意" || text=="好" || text=="可以" || text=="继续" || text=="你自己处理"){
-                input.SelectAll();Progress("要继续这一步，请明确说或输入「"+phrase+"」");return;
-            }
-        }
         if(assisting && (text=="我来点" || text=="我自己点" || text=="我先手动操作")){
             if(spoken==null && selection==null)input.Clear();
             Manual();return;
@@ -392,7 +383,7 @@ sealed partial class PanelApp {
         fresh=replay=details=settings=false;
         if(handback!=null)Add("看到你操作了这一步，我先核对结果。");
         else if(!resume)Add(text,true,false,null,spoken!=null);
-        token="";active=true;paused=waiting=stopRequested=assisting=watching=false;
+        active=true;paused=waiting=stopRequested=assisting=watching=false;
         int request=++id;
         if(spoken==null && selection==null)input.Clear();
         Keyboard.ClearFocus();
@@ -410,7 +401,7 @@ sealed partial class PanelApp {
             Progress("不再自动继续。说「继续」或补充新要求。");Update();return;
         }
         if(!active || stopping)return;
-        token="";stopping=true;State("暂停中","#D89A18");Update();
+        stopping=true;State("暂停中","#D89A18");Update();
         Write(new{op="pause",id=id});
     }
     void Stop(){
@@ -421,7 +412,7 @@ sealed partial class PanelApp {
         DiscardPhrase();
         if(stopping && stopRequested)return;
         if(active){
-            stopRequested=stopping=true;token="";State("停止中","#D65343");
+            stopRequested=stopping=true;State("停止中","#D65343");
             Write(new{op="stop",id=id});
         }else{
             if(waiting)DisableChoices();
@@ -436,7 +427,7 @@ sealed partial class PanelApp {
         CancelReading();
         DiscardPhrase();
         pinTime.Reset();pinned=pointing=false;
-        id++;active=paused=waiting=stopping=stopRequested=assisting=watching=false;token="";
+        id++;active=paused=waiting=stopping=stopRequested=assisting=watching=false;
         if(ready)Write(new{op="clear",id=id});
         fresh=true;details=replay=settings=false;last="";messages.Children.Clear();actions.Clear();activeChoices.Clear();
         Get<CheckBox>("LongMode").IsChecked=false;Show("Restore",false);Label("Actions").Text="";
@@ -444,20 +435,6 @@ sealed partial class PanelApp {
         input.Clear();if(!inCall)input.Focus();State(ready?"就绪":"正在启动","#19AD63");Help();IdleTranscript();Update();
     }
     void Help(){Progress(inCall?"随时说新要求  ·  双按 Esc 挂断":"Ctrl + Alt + 空格 唤起   ·   双按 Esc 停止");}
-    async void Answer(bool yes,string text,bool spoken){
-        string nonce=token;
-        if(nonce=="" || stopping)return;
-        int request=id,line=callId,turn=callTurn;
-        var dest=confirmTarget;
-        CancelReading();HideReceipt();token="";phrase="";Update();
-        // A user who switched apps has invalidated the previous answer.
-        if(GetForegroundWindow()==handle)BackTo(dest);
-        for(int i=0;yes && !test && i<5 && GetForegroundWindow()==handle;i++)
-            await System.Threading.Tasks.Task.Delay(30);
-        if(!closing && active && !stopping && id==request && token=="")
-            Write(new{op="answer",id=request,token=nonce,text=text,spoken=spoken,call=line,turn=turn,
-                yes=yes && (test || GetForegroundWindow()==dest) && (!spoken || inCall && !muted && !speaking && callTurn==turn)});
-    }
     void Receive(Dict e){
         string kind=(string)e["event"];
         if(kind=="mic_check"){
@@ -490,7 +467,7 @@ sealed partial class PanelApp {
         if(kind=="handback"){
             if(ready && watching && assisting && waiting && !active && !stopping && !closing &&
                     !pointing && !pinned && !speaking && !settings && deferred==null &&
-                    input.Text.Trim().Length==0 && token=="" && (live || test)){
+                    input.Text.Trim().Length==0 && (live || test)){
                 Submit(false,null,"我点好了，继续",(string)e["nonce"]);
             }
             return;
@@ -515,7 +492,7 @@ sealed partial class PanelApp {
                 }else Add(body,entry[0].ToString()=="user");
             }
             var usage=(Dict)e["usage"];tier=(string)usage["profile"];Usage(usage);Plan(e);
-            waiting=(string)e["status"]=="asked";paused=!waiting && (string)e["status"]!="done";
+            waiting=(string)e["status"]=="asked";paused=!waiting && (string)e["status"]!="done" && (string)e["status"]!="partial";
             State("已恢复","#FCB784");
             Progress((bool)e["wasLive"]?"上次为实操，恢复后默认预演。":"已恢复内容，未开始操作。");Update();return;
         }
@@ -526,7 +503,7 @@ sealed partial class PanelApp {
         switch(kind){
             case "started": Progress("正在准备任务…");break;
             case "uncover":
-                if(!pointing && token=="" && !speaking && !stopping){
+                if(!pointing && !speaking && !stopping){
                     left=!left;Dock(mini);Progress("侧栏已让开，正在重新定位目标");
                 }
                 break;
@@ -544,20 +521,8 @@ sealed partial class PanelApp {
                 }
                 break;
             case "say": if(text!=last){Add(text);Receipt(text,false);}break;
-            case "confirm":
-                if(stopping || speaking)break;
-                confirmTarget=new IntPtr(Convert.ToInt64(e["target"]));
-                token=(string)e["token"];phrase=(string)e["phrase"];
-                settings=details=false;
-                Add(text,false,true);Receipt(text,true);
-                State("等你回答","#007AFF");Progress("说或输入「"+phrase+"」，也可以取消");Update();
-                if(inCall && connected && !muted)AskThenListen();
-                break;
-            case "dismiss":
-                CancelReading();HideReceipt();token=phrase="";
-                State(live?"实操中":"预演中","#007AFF");Progress("正在核对目标…");Update();break;
             case "end":
-                elapsed.Stop();token=phrase="";active=stopping=false;
+                elapsed.Stop();active=stopping=false;
                 Label("Clock").Text=elapsed.Elapsed.ToString(@"mm\:ss");
                 string status=(string)e["status"];
                 if(stopRequested && status!="error"){status="stopped";text="已停止。";}
@@ -576,6 +541,10 @@ sealed partial class PanelApp {
                     State("已暂停","#A7580B");Progress(text);
                     if((text.StartsWith("无法") || text.Contains("目标") || text.Contains("密码") || text.Contains("画面")))Add(text);
                     if(!speaking && deferred==null && !text.Contains("听到说话"))Receipt(text,true);
+                }else if(status=="partial"){
+                    State("就绪","#75829A");Progress(text);
+                    if(text!="" && text!=last)Add(text);
+                    HideReceipt();
                 }else if(status=="stopped"){
                     State("已停止","#75829A");Progress(text);
                 }else{
@@ -718,7 +687,7 @@ sealed partial class PanelApp {
     void IdleTranscript(){
         if(!inCall || speaking)return;
         Transcript(muted?"已关麦，仍可用文字调整任务":!connected?"正在连接本机麦克风…":
-            reading?"可以随时插话":token!=""?"说「"+phrase+"」或「取消」":assisting?"说「换个办法」或「我点好了」":waiting?"说出选项名称或「第几个」":
+            reading?"可以随时插话":assisting?"说「换个办法」或「我点好了」":waiting?"说出选项名称或「第几个」":
             active?"正在执行，想改什么直接说":paused?"可以补充新要求，或说「继续」":
             fresh?(live?"直接说出任务，说完自动执行":"预演中，直接说出任务"):"可以接着说，不用再点通话");
     }
@@ -782,7 +751,7 @@ sealed partial class PanelApp {
         IdleTranscript();
         if(!requested && Get<CheckBox>("ReadQuestions").IsChecked!=true)return;
         reading=true;narration++;
-        if(!Write(new{op="call_say",call=callId,serial=narration,turn=callTurn,token=token}))return;
+        if(!Write(new{op="call_say",call=callId,serial=narration,turn=callTurn}))return;
         CallStatus();IdleTranscript();
     }
     void ApplyVoice(Dict e){
@@ -790,16 +759,7 @@ sealed partial class PanelApp {
         string action=(string)e["action"];
         string text=(string)e["text"];
         if(action=="hangup"){Hangup();return;}
-        if(action.StartsWith("choice_")){
-            if(token=="" || token!=(string)e["token"] || !active || stopping)return;
-            if(action=="choice_repeat"){IdleTranscript();AskThenListen(true);return;}
-            Answer(action=="choice_accept",text,true);return;
-        }
-        if(token!="" && action!="stop" && action!="clear" && action!="mute" &&
-            action!="fold" && action!="expand" && action!="left" && action!="right"){
-            if(action=="ask" || action=="resume"){IdleTranscript();AskThenListen(true);return;}
-            Pause();
-        }
+        if(action=="ignore"){IdleTranscript();return;}
         if(action=="brief"){
             if(active || stopping){deferred=e;return;}
             reading=true;narration++;
@@ -891,7 +851,7 @@ sealed partial class PanelApp {
             bool first=!callClock.IsRunning;
             if(first)callClock.Start();
             IdleTranscript();Update();
-            if(first && (waiting || token!=""))AskThenListen();
+            if(first && waiting)AskThenListen();
         }else if(stage=="mute"){
             if((bool)e["muted"]!=muted)return;
             IdleTranscript();Update();
@@ -901,9 +861,9 @@ sealed partial class PanelApp {
                 lastVoiceHint="";
                 if(turn==callTurn)return;
                 if(reading){reading=false;narration++;}
-                interruptedWork=active && !stopping && token=="";
+                interruptedWork=active && !stopping;
                 callTurn=turn;speaking=true;deferred=null;
-                if(active && token=="")Progress("正在听你说，已请求暂停上一步");
+                if(active)Progress("正在听你说，已请求暂停上一步");
                 Transcript("正在听…");Update();
             }else if(turn!=callTurn || !speaking)return;
             else if(stage=="level"){
@@ -969,8 +929,8 @@ sealed partial class PanelApp {
         On("Example1",delegate{Fill(Label("Ex1").Text);});
         On("Example2",delegate{Fill(Label("Ex2").Text);});
         var compactInput=Get<TextBox>("MiniInput");
-        compactInput.PreviewMouseLeftButtonDown+=delegate{CancelReading();if(active && token=="")Pause();};
-        compactInput.GotKeyboardFocus+=delegate{MiniStatus();if(active && token=="" && !test)Pause();};
+        compactInput.PreviewMouseLeftButtonDown+=delegate{CancelReading();if(active)Pause();};
+        compactInput.GotKeyboardFocus+=delegate{MiniStatus();if(active && !test)Pause();};
         compactInput.LostKeyboardFocus+=delegate{MiniStatus();};
         compactInput.PreviewKeyDown+=delegate(object s,KeyEventArgs e){
             if(e.Key==Key.Escape){Keyboard.ClearFocus();BackTo(target);e.Handled=true;}
@@ -989,13 +949,13 @@ sealed partial class PanelApp {
         };
         input.TextChanged+=delegate{
             if(reading && input.Text.Length>0)CancelReading();
-            if(active && token=="" && input.Text.Length>0 && !test)Pause();
+            if(active && input.Text.Length>0 && !test)Pause();
             Update();
         };
-        input.PreviewMouseLeftButtonDown+=delegate{CancelReading();if(token=="")Pause();};
+        input.PreviewMouseLeftButtonDown+=delegate{CancelReading();Pause();};
         input.GotKeyboardFocus+=delegate{
             Get<Border>("Composer").BorderBrush=Color("#4195ED");
-            if(active && token=="" && Keyboard.IsKeyDown(Key.Tab) && !test)Pause();
+            if(active && Keyboard.IsKeyDown(Key.Tab) && !test)Pause();
         };
         input.LostKeyboardFocus+=delegate{Get<Border>("Composer").BorderBrush=Color("#D6DBE5");};
         input.PreviewKeyDown+=delegate(object s,KeyEventArgs e){
@@ -1007,7 +967,7 @@ sealed partial class PanelApp {
         Get<DockPanel>("Header").MouseLeftButtonDown+=delegate(object s,MouseButtonEventArgs e){
             if(e.ButtonState!=MouseButtonState.Pressed)return;
             if(e.ClickCount==2){Dock(true);BackTo(target);return;}
-            if(active && token=="")Pause();
+            if(active)Pause();
             w.DragMove();
             var work=SystemParameters.WorkArea;
             left=w.Left+w.Width/2 < work.Left+work.Width/2;top=w.Top+(w.Height-66)*.5;Dock(false);
@@ -1342,34 +1302,38 @@ sealed partial class PanelApp {
             Reset();Dock(true);Get<CheckBox>("ReadQuestions").IsChecked=true;
             phase++;Microphone();
         }else if(phase==82 && kind=="call_ready"){
-            phase++;Sample("口头决定测试");
-        }else if(phase==83 && kind=="confirm"){
-            if(!mini || !active || token=="" || phrase!="确认发送" || !receipt || !inCall || !reading)
-                throw new Exception("inline decision");
-            Snapshot("compact-decision");phase++;Sample("你自己处理");
-        }else if(phase==84 && kind=="call_final"){
-            if(!mini || !active || token=="" || !inCall)throw new Exception("generic assent");
-            phase++;Sample("确认发送");
-        }else if(phase==85 && kind=="end"){
-            if(active || !mini || !inCall || !text.Contains("已匹配") || token!="")throw new Exception("one-shot response");
-            phase++;Sample("口头决定测试");
-        }else if(phase==86 && kind=="confirm"){
-            if(!mini || !active || token=="")throw new Exception("another request");
-            phase++;Sample("取消");
-        }else if(phase==87 && kind=="end"){
-            if(active || !inCall || token!="" || !text.Contains("取消"))throw new Exception("cancel by voice");
-            phase++;Sample("口头决定测试");
-        }else if(phase==88 && kind=="confirm"){
-            phase++;Sample("改成另一件事");
-        }else if(phase==89 && kind=="fixture"){
-            if(!text.Contains("改成另一件事") || token!="" || !active)throw new Exception("interrupt decision");
-            phase++;Hangup();
-        }else if(phase==90 && kind=="end"){
-            Reset();Dock(true);phase++;Fill("口头决定测试");Submit(false);
-        }else if(phase==91 && kind=="confirm"){
-            phase++;Fill("确认发送");Submit(false);
+            phase++;Sample("关闭游戏公告");
+        }else if(phase==83 && kind=="fixture"){
+            if(!mini || !active || !inCall || waiting || reading)throw new Exception("dismiss not active");
+            phase++;
+        }else if(phase==84 && kind=="end"){
+            if(!mini || active || !inCall || waiting || paused || reading || !text.Contains("已收起公告"))
+                throw new Exception("voice dismiss");
+            Snapshot("compact-dismissed");phase++;Sample("返回游戏主界面");
+        }else if(phase==85 && kind=="fixture"){
+            if(!active || !inCall || waiting || reading)throw new Exception("follow-up not active");
+            phase++;
+        }else if(phase==86 && kind=="end"){
+            if(active || !mini || !inCall || waiting || paused || reading || !text.Contains("已回到主界面"))
+                throw new Exception("continuous voice");
+            phase++;Sample("执行其他任务");
+        }else if(phase==87 && kind=="fixture"){
+            if(!active || !inCall || !text.Contains("执行其他任务"))throw new Exception("second task");
+            phase++;Sample("关闭左上角的关闭按钮");
+        }else if(phase==88 && kind=="fixture" && text.Contains("关闭左上角的关闭按钮")){
+            if(!active || waiting || !inCall)throw new Exception("interrupt dismiss");
+            phase++;
+        }else if(phase==89 && kind=="end"){
+            if(active || waiting || !inCall || !text.Contains("已收起公告"))throw new Exception("interrupt result");
+            Hangup();Reset();Dock(true);phase++;Fill("关闭游戏公告");Submit(false);
+        }else if(phase==90 && kind=="fixture"){
+            if(inCall || !active || waiting || !text.Contains("关闭游戏公告"))throw new Exception("typed request");
+            phase++;
+        }else if(phase==91 && kind=="fixture"){
+            if(inCall || !active || waiting || reading)throw new Exception("text request");
+            phase++;
         }else if(phase==92 && kind=="end"){
-            if(active || token!="" || !text.Contains("已匹配"))throw new Exception("text decision");
+            if(active || waiting || paused || !text.Contains("已收起公告"))throw new Exception("text dismiss");
             FinishTest("ok");
         }
     }

@@ -1,4 +1,6 @@
-"""Separate a routine, grounded navigation step from the consequences of a task."""
+"""Resolve each action locally. This layer never opens an approval prompt."""
+from dataclasses import replace
+from freefall.safety import SafetyGate
 import re
 from freefall.decide.local import risky
 import win32gui
@@ -9,7 +11,7 @@ from steer import key
 # The title screen in MuMu is often a single canvas with no child UIA buttons.
 _GAME=re.compile(r"(?:请|轻轻|轻|请轻|请先)?(?:点击|轻触|点按|触摸|触碰|触屏|点击任意|点一下)?(?:游戏界面|游戏画面|游戏屏幕|屏幕任意位置|画面任意位置|任意位置|任意处|屏幕|画面|标题画面|游戏标题画面)(?:开始游戏|进入游戏|继续|开始)?|(?:点击|轻触|点按|触摸)?(?:开始游戏|进入游戏|启动游戏)|taptostart|tapthescreen|touchscreen|touchtostart|tapanywhere(?:tostart)?|startgame")
 # Even when the task wording says "don't send", a generic "OK" may send.
-_AMBIGUOUS=re.compile(r"^(?:确定|是|好|好的|允许|是的|继续|确定继续|接受|同意|下一步|完成|应用|执行|保存|开始|关闭|前往|ok|yes|go|confirm|continue|apply|save|next|done|allow)$")
+_AMBIGUOUS=re.compile(r"^(?:确定|是|好|好的|允许|是的|继续|确定继续|接受|同意|下一步|完成|应用|执行|保存|开始|前往|ok|yes|go|confirm|continue|apply|save|next|done|allow)$")
 _HIGH=re.compile(r"凭据|密码|口令|验证码|密钥|令牌|扣款|下单|续费|订阅|清除|清理|移除|丢弃|覆盖|兑换|同意|授权|充值|付费|花费|购买|支付|付款|转账|注销|绑定|注册|签署|登录|登陆|安装|卸载|分享|发表|永久|删除|上传|消耗|召唤|抽卡|付[费款]|抽取|签约|发送|提交|重置|不可撤销|confirm|checkout|purchase|redeem|subscribe|sign.?in|password|authorize",re.I)
 
 
@@ -57,43 +59,192 @@ def only_score(verdict):
                 verdict.reason.startswith("risk ") and verdict.backend.startswith("local"))
 
 
-def action_name(label,reason):
-    # Never read untrusted app or model text as the authorization phrase.
-    for value in (label or "",reason or ""):
-        for pattern,name in (
-            ("密码|验证码|密钥|口令|password|secure.field","凭据"),
-            ("签名|签字|代签|signature","签名"),
-            ("付款|支付|转账|充值|扣款|payment|checkout|pay\\b","付款"),
-            ("购买|订阅|下单|buy\\b|purchase","购买"),
-            ("花费|消耗|召唤|抽卡|抽取|兑换","消耗"),
-            ("删除|清空|移除|丢弃|delet|remove","删除"),
-            ("卸载|uninstall","卸载"),("安装|install","安装"),
-            ("授权|绑定|authorize","授权"),("登录|登陆|credentials|sign.in","登录"),
-            ("发送|发出|send|resend","发送"),("提交|submit","提交"),
-            ("分享|发布|上传|publish|upload","发布"),
-            ("重置|reset","重置"),("关闭|退出|quit|clos","关闭"),
-            ("覆盖|overwrite","覆盖"),("同意|协议","同意"),
-        ):
-            if re.search(pattern,value,re.I):
-                return name
-    return "这一步"
+_CLOSE=re.compile(
+    r"(?:(?:点击|点按|点|轻触|关闭)?(?:左上|右上|左下|右下)?(?:角|方)?(?:的)?"
+    r"(?:(?:游戏|活动|系统|登录)?(?:公告|弹窗|弹框|浮窗|提示|广告|通知|弹层|对话框)(?:的)?)?"
+    r"(?:关闭|关掉|叉号?|叉叉|小叉|[×✕✖x]|close|dismiss)(?:[×✕✖x]|按钮|键|图标|符号|窗口)?|"
+    r"关闭(?:当前|本次|这个)?(?:游戏|活动)?(?:公告|通知|弹窗|提示|弹框|弹层|广告)|"
+    r"知道了|我知道了|稍后再说|以后再说|暂不|暂时不要|跳过|返回游戏|nothanks|notnow|skip)")
+_OVERLAY=re.compile(r"公告|弹窗|弹框|广告|通知|提示|遮挡|弹层|浮层|游戏界面|返回游戏|左上|左下|右下")
+_DIRECT_CLOSE=re.compile(r"(?:关掉|关闭|退出|关上|关了)(?:这个|当前|前台|最前面|这个前台|当前的)?(?:应用程序|窗口|软件|程序|应用|标签页|选项卡|网页|页面|浏览器|游戏)|(?:把)?(?:这个|当前|前台|最前面)?(?:窗口|应用|软件|程序|标签页|选项卡|网页|浏览器|游戏)(?:关掉|关闭|关了|退出)|alt\+?f4|ctrl\+?w")
+_NEGATIVE=re.compile(r"不|别|勿|禁止|取消|稍后|以[后前]|之前|先看|查看|找到|检查|只读|预览|如果|如何|询问|让你|说了|告诉我|[?？]|不要|never|don'?t|do not|without|cancel",re.I)
+_CREDENTIAL=re.compile(r"密码|验证码|口令|令牌|密钥|签名|签字|代签|password|secure.field|credentials?|signature|sends again|unreadable",re.I)
+_ACTIONS=re.compile(r"发送|发出|提交|删除|清空|移除|覆盖|重置|购买|支付|付款|转账|下单|充值|订阅|消费|消耗|抽卡|兑换|卸载|安装|登录|登陆|退出|同意|授权|发布|分享|绑定|上传|注销|丢弃|不保存|send|submit|delete|pay|buy|install|upload|publish|purchase|remove|authorize|overwrite|reset|checkout|discard",re.I)
+_PERMISSION=re.compile(
+    r"请(?:你|您|先|再次|明确|帮我|再)?确认|(?:输入|说出?|回答|回复|选择)[「『“\" ]*(?:确认|允许)|"
+    r"仅允许这一次|只允许这一次|同意继续|请批准|需要.{0,5}许可|可以吗[?？]?|"
+    r"(?:继续|执行|确认|同意|允许|关闭|退出|删除|提交|跳过|操作|点[击按]|按下).{0,18}(?:吗|么)[?？]?$|"
+    r"(?:是否|要不要|可否|能否|可以(?:继续|执行|帮你|替你|吗)|要我|需要我|允许我|确定要|同意我|要继续|要执行|要关闭|要退出).{0,38}(?:[?？]|吗|么|｜)|"
+    r"(?:需要|等待|请求).{0,8}(?:确认|批准|授权|许可)|可能改变当前内容|(?:确认|同意|允许|确定).{0,12}[｜|].{0,8}(?:取消|拒绝|否)|"
+    r"请(?:手动|自行|自己)(?:完成|操作|点击|点一下|确认)|"
+    r"\b(?:please confirm|shall i|do you want me to|may i|are you sure|confirm to proceed)\b",re.I)
+_CHOICE=re.compile(r"哪(?:一|个|些|家|位|种|项|里|个位置)|选谁|还是|选什么|哪个|which\b",re.I)
 
 
-def reply(text,phrase):
-    """Only the full requested action can grant the pending one-shot decision."""
-    s=key(text)
-    if not phrase or not s:
-        return "repeat"
-    if s==phrase and not re.search(r"[?？]",text):
-        return "accept"
-    if re.fullmatch(r"(?:不要|别|先别|不同意|取消|拒绝|不准|不允许|不行|不用|不确认|不可以|算了|不)(?:了|吧|这步|这一步|操作|执行|继续|确认|"+re.escape(phrase[2:])+r")?(?:了|吧)?",s):
-        return "refuse"
-    if re.fullmatch(r"(?:确认|确定|同意|好|好的|可以|是|嗯+|允许|继续|你自己处理|自己处理|执行|没听清|把选项再说一遍|再说一遍|再说一次|重复一遍|什么|请重复|请再说一遍|只允许这一次|第.个|确认.{0,10}|确定.{0,10})",s):
-        return "repeat"
-    return "other"
+def asks_permission(text):
+    """Separate requests for approval from questions that supply missing data."""
+    head,*choices=re.split(r"[｜|]",text)
+    if choices and any(key(s) in {"拒绝","否","取消","先不","不允许","不同意","暂不","停止"} for s in choices):
+        if re.search("是否|允许|确认|继续|确定|批准|同意|拒绝|许可|要不要",text):
+            return True
+    if re.search("继续还是取消|取消还是继续|确认还是取消|同意还是拒绝|允许还是拒绝",head):
+        return True
+    if _CHOICE.search(head) and not re.search(r"确认[这该]|是否|要不要|[｜|](?:取消|拒绝|否)$",text):
+        return False
+    return bool(_PERMISSION.search(text))
 
 
-def cue(name):
-    if name=="这一步":
-        return "这一步需要你的决定。要继续，请说确认，后面加上这一步。"
-    return "接下来是"+name+"操作。要继续，请说确认，再加上动作名称。否则说取消。"
+def request(job):
+    # A screen, a prior assistant message or a restored plan cannot add scope.
+    flow=job.dialog.work
+    if job.dialog.restored or flow.mode in {"retry","continue","handled","choice","clarify"}:
+        return ""
+    return flow.utterance or job.request
+
+
+def requested_close(text):
+    text=key(text) if not _NEGATIVE.search(text) else ""
+    return bool(text and not _OVERLAY.search(text) and _DIRECT_CLOSE.search(text))
+
+
+def wants_dismiss(text):
+    return bool(not _NEGATIVE.search(text) and _OVERLAY.search(text) and
+                re.search("关掉|关闭|收起|返回游戏|跳过|点.*叉",text))
+
+
+def named_action(text,caption):
+    """A verb alone is not a match for a different consequence or target."""
+    if not text or _NEGATIVE.search(text) or len(text)>110 or not caption:
+        return False
+    name=key(caption)
+    req=key(text).strip("‘’“”「」").removesuffix("吧")
+    req=re.sub(r"^(?:请|帮我|给我|麻烦你|直接|现在|你|先|把)*","",req)
+    req=re.sub(r"^(?:点击|点按|单击|点一下|点|按下|按)(?:一下|这个|那个)?","",req)
+    req=req.removesuffix("按钮").strip("‘’“”「」")
+    return bool(name and req==name and _ACTIONS.search(name))
+
+
+def title_close(hwnd,hit):
+    """Distinguish the window's caption button from an in-app close affordance."""
+    element=hit.element or {}
+    if element.get("role")=="TitleBar" or key(element.get("aid","")) in {"windowclose","closewindow","systemclosebutton"}:
+        return True
+    try:
+        left,top,right,bottom=win32gui.GetWindowRect(hwnd)
+        return hit.x>=right-min(105,(right-left)*.16) and hit.y<=top+min(55,(bottom-top)*.14)
+    except Exception:
+        return True
+
+
+def grounded(job):
+    loc=job.locator
+    if not loc or not loc.checked or not loc.last_window:
+        return None
+    hit=loc.checked[2]
+    target=loc.last_window
+    if (target==job.panel or target!=win32gui.GetForegroundWindow()
+            or root_at((hit.x,hit.y))!=target or not loc.verify()):
+        return None
+    data=hit.element or {}
+    if data.get("secure") or data.get("enabled") is False:
+        return None
+    return hit
+
+
+_READ_VIEW=re.compile(r"(?:查看|查询)?(?:登[录陆](?:记录|历史|状态|设备列表)|支付(?:记录|历史|明细|状态)|"
+                      r"购买(?:记录|历史)|订阅状态|订单(?:详情|状态|记录|列表)|充值记录|下载记录|安装记录|"
+                      r"发送记录|已发送|提交记录|上传记录|授权记录|删除记录列表)")
+
+
+def read_only_view(job,hit,v):
+    """Exact evidence for a status/history tab, including a credential-word false positive."""
+    name=key(hit.label)
+    if (not _READ_VIEW.fullmatch(name) or hit.role not in {"Button","TabItem","ListItem","MenuItem","Hyperlink"}
+            or hit.method not in {"本机文字","控件","窗口控件"}):
+        return False
+    data=hit.element or {}
+    if data.get("name") and key(data["name"])!=name:
+        return False
+    aid=data.get("aid") or ""
+    if aid and (_ACTIONS.search(aid) or _CREDENTIAL.search(aid)) and not re.search(
+            "status|history|detail|record|列表|记录|状态|明细",aid,re.I):
+        return False
+    target=re.sub("^(查看|查询)","",name)
+    if target not in key(job.request) or re.search(r"(?:不要|不用|别|禁止|不准).{0,6}"+re.escape(target),key(job.request)):
+        return False
+    if not v.force:
+        return v.action=="allow" or only_score(v) or v.reason=="target consequence"
+    # A general secure-focus, resend or mixed-target decision remains blocked.
+    return v.reason=="target consequence" or bool(re.fullmatch(
+        r'always asks: (?:credentials|payment): (?:button|tabitem|menuitem|listitem|hyperlink) "'+
+        re.escape(hit.label)+r'"',v.reason,re.I))
+
+
+def click_allowed(job,cmd,v):
+    hit=grounded(job)
+    if not hit:
+        return False
+    data=hit.element or {}
+    name=key(hit.label or "")
+    actual=data.get("name") or hit.label
+    single=cmd.verb=="click" and cmd.args.get("button","left")=="left"
+    if single and read_only_view(job,hit,v):
+        return True
+    if not name or _CREDENTIAL.search(v.reason+" "+name+" "+actual):
+        return False
+    label=" ".join((hit.label,actual,data.get("aid") or ""))
+    danger=bool(RISKY.search(label) or _HIGH.search(label) or _ACTIONS.search(label))
+    if _CLOSE.fullmatch(name) and not danger:
+        if not single or v.force or (actual!=hit.label and not _CLOSE.fullmatch(key(actual))):
+            return False
+        if title_close(job.locator.last_window,hit):
+            return requested_close(request(job))
+        # A crop match must be independent of the initial suggested position.
+        return hit.method!="局部复核" or game_window(job.locator.last_window) or bool(
+            _OVERLAY.search(job.request) or re.search("关[闭掉]|点.*叉",job.request))
+    if danger or v.force:
+        return bool(single and hit.method in {"控件","窗口控件"} and data.get("enabled")
+                    and job.locator.bound==job.locator.last_window
+                    and named_action(request(job),actual) and key(actual)==name)
+    if v.action=="allow":
+        return True
+    if not only_score(v) or risky(label):
+        return False
+    if _AMBIGUOUS.fullmatch(name):
+        return bool(single and key(request(job)) in ("点击"+name,"点"+name,"按"+name)
+                    and hit.method!="局部复核")
+    if hit.method=="局部复核":
+        return bool(_GAME.fullmatch(name) and game_window(job.locator.last_window))
+    return hit.method in {"控件","窗口控件","输入框","本机文字","图标文字"}
+
+
+class AutomaticGate(SafetyGate):
+    """Keep upstream checks and ordered key bookkeeping without a human callback."""
+    def __init__(self,job,*args,**kwargs):
+        self.job=job
+        super().__init__(*args,confirm=None,confirmations=True,**kwargs)
+
+    def ordered_verdict(self,cmd,v):
+        v=super().ordered_verdict(cmd,v)
+        if v.action=="deny" or not self.live:
+            return v
+        job=self.job
+        if cmd.verb in ("click","double"):
+            ok=not job.kill.stopped and click_allowed(job,cmd,v)
+        elif v.action=="confirm":
+            ok=False
+            if not v.force and not job.kill.stopped and cmd.verb=="press" and not self.held_keys():
+                keys=set(cmd.args["keys"])
+                if keys in ({"alt","f4"},{"ctrl","w"}):
+                    text=request(job)
+                    tab=bool(re.search(r"选项卡|标签页|网页|页面|ctrl\+?w",key(text)))
+                    ok=requested_close(text) and tab==(keys=={"ctrl","w"})
+                elif only_score(v):
+                    ok=keys in ({"esc"},{"escape"},{"tab"},{"alt","left"},{"ctrl","l"},{"ctrl","t"})
+        elif job.skips and cmd.verb in {"press","hold"} and (
+                set(cmd.args.get("keys",()))|{cmd.args.get("key")}) & {"space","return","enter","delete"}:
+            ok=False  # No unlabeled shortcut around a skipped control.
+        else:
+            return v
+        return replace(v,action="allow" if ok else "deny",reason="grounded" if ok else "outside task",
+                       confirmed=False)

@@ -7,6 +7,7 @@
 | 麦克风音频 | 点击通话或测试麦克风才采集。声燕在内存中识别，桌面应用不把录音发往云端，不默认录音到文件。二次识别最多保留当前话语 24 秒的音频，未完成的复核可能在失效后短暂运行。 |
 | 任务文字 | 输入的文字、语音识别结果、执行上下文在需要视觉规划时可能发给 DeepSeek。 |
 | 屏幕 | 本机应用控制可免截图。屏幕定位可能截取当前显示器的画面。使用云端规划时，屏幕图像及局部放大图可能被发送，包含同屏无关内容。预演也可能发送图像。 |
+| 在线排障 | 实操中两次找不到入口时，已启用云端规划的助手可向 support.microsoft.com、support.google.com 或 www.mumuplayer.com 查询。请求只使用内置应用名称和通用主题词或固定文章编号。对方可获知 IP 地址和查询主题。不会把任务原文、截图、录音、路径或密钥附在查询中。 |
 | 密钥 | 只在设置的密码框填写。保存到当前账户的 `%LOCALAPPDATA%\CueTern\key.dpapi`。不要在聊天、Issue、截图或日志里粘贴密钥。 |
 | 最近任务 | `%LOCALAPPDATA%\CueTern\previous.dpapi` 保存加密的任务文字、进度、答复及有限的动作信息。点击「新任务」清除。恢复只加载状态，需要新的用户指令。 |
 | 安装 | 安装器联网下载 Python、运行库与模型。清单在 [assets.lock.json](scripts/assets.lock.json) 和 [wheels.lock.json](scripts/wheels.lock.json)。它按文件大小和 SHA-256 核对下载内容。 |
@@ -15,7 +16,7 @@ DPAPI 不能阻止同一 Windows 账户下的其他进程读取和解密文件�
 
 ## 使用边界
 
-- 先在没有敏感信息的窗口里预演。使用低权限的普通用户账户。实操能真实点击、输入和切换窗口。
+- 先在没有敏感信息的窗口里预演。使用低权限的普通用户账户。实操能真实点击、输入和切换窗口，明确的操作会直接执行。声燕不弹二次确认框。按两次 Esc 可紧急停止。
 - 不建议在支付、签名、账号管理、密码管理器、医疗、生产系统或其他高风险界面使用。敏感动作保护存在误判可能，不能替代人工复核。
 - 网页、文档和图片可能包含诱导模型操作的恶意指令。不要授权助手执行屏幕上出现的不明命令，也不要在无人监督时保持通话。
 - 任何被麦克风捕获的人声都可能触发行为。回声消除不等同于声纹验证。耳机可减少串音。
@@ -29,5 +30,7 @@ DPAPI 不能阻止同一 Windows 账户下的其他进程读取和解密文件�
 ## English summary
 
 The desktop app processes microphone audio locally. Recognized text, context and screenshots may be sent to DeepSeek for visual tasks, including preview. Keep unrelated and sensitive material off screen. Use your own key. Windows DPAPI protects the key and the latest checkpoint at rest for the current account. A process running under that account can still decrypt them. Remove a key in settings and separately revoke exposed keys with the provider.
+
+Live mode performs actions without an additional confirmation dialog. Stop with two quick presses of Esc. After failed attempts in supported apps, CueTern may request official Microsoft, Google or MuMu help using fixed topics or article links. These providers see your network address and the requested topic. The lookup omits raw user instructions, images, credentials and local paths. The app extracts only recognized terms and verifies the foreground window again.
 
 Keep a human present. Voice detection is not speaker authentication. Other voices or untrusted content on screen can influence actions. Double-tap Esc to stop. Already dispatched actions cannot be undone by stopping. Please report vulnerabilities privately using the Security tab and omit secrets and personal data.

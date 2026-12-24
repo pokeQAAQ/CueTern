@@ -46,10 +46,9 @@ def interpret(text,*,options=(),answering=False,pinned=False,assisting=False):
         return decision("hangup")
     if control.removesuffix("一下") in {"静音","麦克风静音","通话静音","关闭话筒","静音麦克风","mute"}:
         return decision("mute")
-    # A real pending decision is consumed in worker.on_phone before this
-    # router. A late confirmation alone never creates an independent task.
+    # Stale approvals from an earlier version never start a new task.
     if re.fullmatch(r"(?:确认|确定)(?:这一步|删除|清空|安装|卸载|支付|付款|购买|发送|提交|授权|重置|同意|登录|消耗|发布|关闭|覆盖|签名|转账)",control):
-        return decision("ask",question="没有在等这项确认。你想做什么？")
+        return decision("ignore")
     if re.fullmatch(r"(?:你|现在|目前|当前|请|告诉我|跟我说说|说一下|说说|汇报一下|看看|查询|查一下)*(?:任务进度|进度|进展|做到哪一步|做到了哪一步|做到哪|进度怎么样|进行到哪一步|还剩几步|完成几步|完成了几步|做了几步|做完了吗)(?:了|啦|呢|啊|怎么样|了吗|了没)?",control):
         return decision("brief","progress")
     if answering and re.fullmatch(
@@ -121,10 +120,6 @@ class Phone:
     def stop_job(self,reason):
         job=self.current()
         if job and job.task and not job.task.done():
-            if reason=="call interruption" and getattr(job,"answer",None) is not None and not job.answer.done():
-                # The only executor is already blocked waiting for this reply.
-                # No action can leave until a full, matching utterance arrives.
-                return
             job.kill.trigger(reason)
 
     def shutdown(self):

@@ -187,7 +187,7 @@ class Work:
                 self.local_choice=None
                 self.mode="choice"
                 return
-        if previous and status in ("paused","asked","error","stopped","unverified","limit","running","done"):
+        if previous and status in ("paused","asked","error","stopped","unverified","limit","running","done","partial"):
             if self.mode=="handled" and (technical_wait or status in ("paused","running","unverified")):
                 recovery.manual_target=recovery.blocked or "刚才那一步"
                 self.click_guard=None

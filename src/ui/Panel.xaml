@@ -276,7 +276,7 @@
           <TextBlock FontSize="14.5" FontWeight="SemiBold" Foreground="#172335" Text="点一次麦克风，直接说。"/>
           <TextBlock FontSize="12" TextWrapping="Wrap" LineHeight="20" Foreground="#45536A" Margin="0,7,0,12" Text="试试「打开记事本，再打开计算器」。随时说新要求就能改口，也可以直接打字。"/>
           <Border Background="#E7EDF6" Height="1" Margin="0,0,0,12"/>
-          <TextBlock FontSize="12" TextWrapping="Wrap" LineHeight="20" Foreground="#45536A" Text="默认实操会控制电脑。说「挂断」结束通话，紧急时快速按两次 Esc。"/>
+                    <TextBlock FontSize="12" TextWrapping="Wrap" LineHeight="20" Foreground="#45536A" Text="实操直接执行指令，无需复述。说「挂断」结束通话，紧急时快速按两次 Esc。"/>
          </StackPanel>
          <StackPanel x:Name="MoreSettings">
          <TextBlock Text="屏幕识别" FontWeight="DemiBold" Foreground="#006BDE" Margin="0,0,0,6"/>

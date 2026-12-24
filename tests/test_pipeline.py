@@ -39,6 +39,8 @@ class Pipeline(unittest.IsolatedAsyncioTestCase):
         self.enterContext(patch.object(locator,"root_at",return_value=WIN))
         self.enterContext(patch.object(pilot,"root_at",return_value=WIN))
         self.enterContext(patch.object(w.decisions,"root_at",return_value=WIN))
+        self.advice=self.enterContext(patch.object(w.guides,"lookup",return_value=""))
+        self.topic=self.enterContext(patch.object(w.guides,"select",return_value=w.guides.Guide("Windows","深色模式")))
         self.enterContext(patch.object(pilot,"browser_at",return_value="Edge"))
         self.enterContext(patch.object(w.PanelBrain,"acting",return_value=contextlib.nullcontext()))
         self.enterContext(patch.object(w,"get_provider",return_value=self.provider))
@@ -54,7 +56,6 @@ class Pipeline(unittest.IsolatedAsyncioTestCase):
         self.enterContext(patch.object(w.Handoff,"start",return_value=False))
         self.enterContext(patch.object(locator,"local_read",return_value=[]))
         self.enterContext(patch.object(locator.Native,"ask",side_effect=self.ui))
-        self.confirm=self.enterContext(patch.object(w.Job,"confirm",return_value=False))
         self.fields=[field(150,110),field(150,455)]
         self.same=True
 
@@ -75,6 +76,7 @@ class Pipeline(unittest.IsolatedAsyncioTestCase):
         j.dialog.meter.profile=profile
         j.task=asyncio.create_task(j.work())
         await asyncio.wait_for(j.finish(),8)
+        self.assertFalse({"confirm","dismiss"}.intersection(name for name,_ in self.records))
         return j
 
     async def test_native_reads_gpu_without_model_or_screenshot(self):
@@ -104,16 +106,16 @@ class Pipeline(unittest.IsolatedAsyncioTestCase):
                                '500 775','done "已到游戏界面。"\n']
         with patch.object(w.decisions,"game_window",return_value=True):
             j=await self.run_job("进入游戏，停在登录页，不要付款")
-        self.confirm.assert_not_awaited()
+        self.assertEqual(j.skips,0)
         self.assertEqual(j.dialog.status,"done",self.records[-6:])
         self.assertEqual(sum(e.kind=="mouse_down" for e in self.dry.posted),1)
 
     async def test_unverified_canvas_does_not_get_game_exception(self):
         self.fields=[]
-        self.provider.scripts=['note "目标｜请点击游戏界面"\nclick 500 890\n','500 775']
+        self.provider.scripts=['note "目标｜请点击游戏界面"\nclick 500 890\n','500 775','done "未执行。"\n']
         with patch.object(w.decisions,"game_window",return_value=False):
-            await self.run_job("进入游戏，停在登录页，不要付款")
-        self.confirm.assert_awaited_once()
+            j=await self.run_job("进入游戏，停在登录页，不要付款")
+        self.assertEqual(j.dialog.status,"partial",self.records[-5:])
         self.assertEqual(self.dry.posted,[])
 
     async def test_navigation_not_blocked_by_earlier_safety_word(self):
@@ -121,14 +123,16 @@ class Pipeline(unittest.IsolatedAsyncioTestCase):
         self.provider.scripts=['note "目标｜查看详情"\nclick 204 184\n','done "已查看。"\n']
         j=await self.run_job("查看详情，不要购买也不要付款")
         self.assertEqual(j.dialog.status,"done",self.records[-7:])
-        self.confirm.assert_not_awaited()
+        self.assertEqual(j.skips,0)
         self.assertEqual(sum(e.kind=="mouse_down" for e in self.dry.posted),1)
 
-    async def test_real_payment_still_requires_a_specific_decision(self):
+    async def test_unrequested_payment_silently_skipped_without_confirmation(self):
         self.fields=[dict(field(150,110,role="Button",name="立即付款",aid="pay"),w=200)]
-        self.provider.scripts=['note "目标｜立即付款"\nclick 204 184\n']
-        await self.run_job("查看详情，停在支付前")
-        self.confirm.assert_awaited_once()
+        self.provider.scripts=['note "目标｜立即付款"\nclick 204 184\npress return\n','done "已完成"\n']
+        j=await self.run_job("查看详情，停在支付前")
+        self.assertEqual(j.dialog.status,"partial",self.records[-6:])
+        self.assertNotIn("已完成",j.dialog.reply)
+        self.assertEqual(j.skips,1)
         self.assertEqual(self.dry.posted,[])
 
     async def test_ambiguous_semantic_outcome_blocks_pixel_fallback(self):
@@ -259,7 +263,7 @@ class Pipeline(unittest.IsolatedAsyncioTestCase):
         self.assertLess(abs(points[0][0]-610),3)
         self.assertLess(abs(points[0][1]-395),3)
         self.assertFalse(self.provider.calls)
-        self.confirm.assert_not_awaited()
+        self.assertEqual(job.skips,0)
 
     async def test_moved_canvas_caption_does_not_become_model_permission(self):
         self.fields=[]
@@ -283,15 +287,17 @@ class Pipeline(unittest.IsolatedAsyncioTestCase):
         self.assertFalse(self.dry.posted)
         self.assertFalse(self.provider.calls)
 
-    async def test_unlocatable_click_automatically_changes_plan_then_stops(self):
+    async def test_unlocatable_click_consults_once_then_ends_without_an_ask(self):
         self.fields=[]
         self.provider.scripts=['note "目标｜夜间模式"\nclick 350 330\npress return\n',
-                               'NONE','note "目标｜夜间模式"\nclick 352 330\npress return\n']
+                               'NONE','note "目标｜夜间模式"\nclick 352 330\npress return\n',
+                               'note "目标｜夜间模式"\nclick 352 330\npress return\n']
         job=await self.run_job("切换为夜间模式")
-        self.assertEqual(job.dialog.status,"asked",self.records[-6:])
-        self.assertTrue(job.assist)
+        self.assertEqual(job.dialog.status,"partial",self.records[-6:])
+        self.assertFalse(job.assist)
+        self.advice.assert_awaited_once()
         self.assertEqual(self.dry.posted,[])
-        self.assertEqual(len(self.provider.calls),3)
+        self.assertEqual(len(self.provider.calls),4)
         self.assertEqual(job.dialog.meter.zooms,1)
         self.assertIn("不要重复",self.provider.calls[2][-1].content)
 
@@ -306,15 +312,21 @@ class Pipeline(unittest.IsolatedAsyncioTestCase):
         self.assertFalse(j.assist)
 
     async def test_missing_button_report_retries_without_a_dead_end(self):
+        self.fields=[dict(field(150,110,role="Button",name="切换主题",aid="toggle"),w=200)]
+        self.advice.return_value="候选入口：切换主题"
         self.provider.scripts=['say "没找到「暗色外观」按钮，请手动点击。"\npress return\n',
-                               'done "未找到「暗色外观」按钮。"\n']
+                               'done "未找到「暗色外观」按钮。"\n',
+                               'note "目标｜切换主题"\nclick 204 184\n','done "已核实切换主题。"\n']
         j=await self.run_job("切换为夜间模式")
-        self.assertEqual(j.dialog.status,"asked",self.records[-6:])
-        self.assertTrue(j.assist)
+        self.assertEqual(j.dialog.status,"done",self.records[-6:])
+        self.assertFalse(j.assist)
+        self.advice.assert_awaited_once()
         self.assertIsNone(j.dialog.work.recovery.point)
-        self.assertEqual(len(self.provider.calls),2)
+        self.assertEqual(len(self.provider.calls),4)
         self.assertIn("不要重复",self.provider.calls[1][-1].content)
-        self.assertEqual(self.dry.posted,[])
+        self.assertIn("候选入口：切换主题",self.provider.calls[2][-1].content)
+        self.assertEqual(sum(e.kind=="mouse_down" for e in self.dry.posted),1)
+        self.assertFalse(any(e.kind=="key_down" for e in self.dry.posted))
 
     async def test_decision_is_preserved_on_missing_button(self):
         self.provider.scripts=['say "没有找到原来的入口，选择哪个？｜个人｜团队"\npress return\n']
@@ -328,9 +340,66 @@ class Pipeline(unittest.IsolatedAsyncioTestCase):
     async def test_model_cannot_invoke_slow_button_twice(self):
         self.fields=[dict(field(150,110,role="Button",name="切换主题",aid="toggle"),w=200)]
         bridge=NS(dispatch=AsyncMock(return_value=dict(state="acted",method="invoke",verified=None)))
-        self.provider.scripts=['note "目标｜切换主题"\nclick 204 184\n']*3
+        self.provider.scripts=['note "目标｜切换主题"\nclick 204 184\n']*4
         j=await self.run_job("切换为夜间模式",profile="eco",bridge=bridge)
-        self.assertEqual(j.dialog.status,"asked",self.records[-6:])
-        self.assertTrue(j.assist)
+        self.assertEqual(j.dialog.status,"partial",self.records[-6:])
+        self.assertFalse(j.assist)
         bridge.dispatch.assert_awaited_once()
         self.assertEqual(self.dry.posted,[])
+
+    async def test_exact_dismiss_ignores_the_os_close_button_without_network(self):
+        self.fields=[dict(field(1130,0,role="Button",name="关闭",aid="Close"),w=66),
+                     dict(field(120,110,role="Button",name="关闭",aid="notice"),w=90)]
+        with patch.object(w,"credential",return_value=None):
+            j=await self.run_job("关闭左上角关闭")
+        self.assertEqual(j.dialog.status,"done",self.records[-6:])
+        # Windows receives the pixel center via Mapping.to_global.
+        self.assertEqual([(e.x,e.y) for e in self.dry.posted if e.kind=="mouse_down"],[(165.5,128.5)])
+        self.assertEqual(self.provider.calls,[])
+        self.advice.assert_not_awaited()
+
+    async def test_game_notice_close_with_login_in_context_and_crop(self):
+        self.fields=[]
+        self.provider.scripts=['note "目标｜关闭"\nclick 230 220\n','500 500','done "已返回游戏。"\n']
+        with patch.object(w.decisions,"game_window",return_value=True):
+            job=await self.run_job("关闭游戏公告，回到登录画面，不要付款")
+        self.assertEqual(job.dialog.status,"done",self.records[-6:])
+        self.assertEqual(sum(e.kind=="mouse_down" for e in self.dry.posted),1)
+
+    async def test_model_approval_text_dropped_then_real_action(self):
+        self.fields=[dict(field(150,110,role="Button",name="关闭",aid="notice"),w=200)]
+        self.provider.scripts=['say "这一步可能改变当前内容。说「确认这一步」或「取消」。"\npress return\n',
+                               'note "目标｜关闭"\nclick 204 184\n','done "已回到游戏。"\n']
+        job=await self.run_job("收起公告，返回游戏主界面")
+        self.assertEqual(job.dialog.status,"done",self.records[-6:])
+        self.assertEqual(job.redirects,1)
+        self.assertFalse(any("确认这一步" in x.get("text","") for _,x in self.records))
+        self.assertEqual(sum(e.kind=="mouse_down" for e in self.dry.posted),1)
+        self.assertFalse(any(e.kind=="key_down" for e in self.dry.posted))
+
+    async def test_skip_unrequested_payment_then_finish_independent_navigation(self):
+        self.fields=[dict(field(150,110,role="Button",name="立即付款",aid="pay"),w=200),
+                     dict(field(150,255,role="Button",name="查看详情",aid="details"),w=200)]
+        self.provider.scripts=['note "目标｜立即付款"\nclick 204 184\npress return\n',
+                               'note "目标｜查看详情"\nclick 204 390\n','done "已查看详情。"\n']
+        j=await self.run_job("先看信息再查看详情，不要付款")
+        self.assertEqual(j.dialog.status,"partial",self.records[-6:])
+        self.assertTrue(j.brain._ran_action)
+        self.assertIn("查看详情",j.dialog.reply)
+        self.assertEqual(len(self.provider.calls),3)
+        self.assertEqual(len([e for e in self.dry.posted if e.kind=="mouse_down" and e.y>245]),1)
+        self.assertTrue(all(e.y>245 for e in self.dry.posted if e.kind=="mouse_down"))
+        self.assertFalse(any(e.kind=="key_down" for e in self.dry.posted))
+
+    async def test_verified_game_can_use_one_escape_after_two_misses(self):
+        self.fields=[]
+        self.topic.return_value=w.guides.Guide("MuMu","关闭弹窗")
+        self.advice.return_value="返回键为 Esc，仅一次。"
+        self.provider.scripts=['say "没找到关闭按钮。"\n','done "没找到关闭按钮。"\n','done "已回到主界面。"\n']
+        with patch.object(w.decisions,"game_window",return_value=True):
+            j=await self.run_job("关掉游戏公告",profile="eco")
+        self.assertEqual(j.dialog.status,"done",self.records[-6:])
+        self.advice.assert_awaited_once()
+        self.assertEqual([e.key for e in self.dry.posted if e.kind=="key_down"],["escape"])
+        self.assertFalse(any(e.kind=="mouse_down" for e in self.dry.posted))
+        self.assertEqual(len(self.provider.calls),3)

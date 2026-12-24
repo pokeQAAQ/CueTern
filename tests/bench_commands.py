@@ -1,6 +1,6 @@
 """Windows SAPI to offline ASR to user intent. No microphone, playback or actions."""
 import json
-import duplex, intents, phone, flow, gpu, decisions
+import duplex, intents, phone, flow, gpu, pilot
 from live_asr import Recognizer
 
 examples=[
@@ -13,14 +13,14 @@ examples=[
     ("显卡温度是多少。","temp"),("还有多少显存。","memory"),("看看显卡状态。","summary"),
     ("显存还剩多少。","memory"),("显卡现在多少度。","temp"),("把选项再说一遍。","repeat"),
     ("切到前台呀。","focus"),("现在做到哪一步了。","brief"),
-    ("确认发送。","decision-accept"),("不要发送。","decision-refuse"),
-    ("取消。","decision-refuse"),("你自己处理。","decision-repeat")]
+    ("关闭游戏公告。","dismiss"),("点击左上角关闭。","dismiss"),
+    ("关掉弹窗。","dismiss"),("把这个公告关掉。","dismiss")]
 
 
 def classify(t,expected):
-    if expected.startswith("decision-"):
-        # The fixture contains only a word challenge, with no live action.
-        return "decision-"+decisions.reply(t,"确认发送")
+    if expected=="dismiss":
+        it=pilot.parse(t)
+        return "dismiss" if it and it.value=="关闭" and it.kind=="click" else "unknown"
     choosing=expected.startswith("option-") or expected=="repeat"
     options=("上面","下面") if choosing else ()
     result=phone.interpret(intents.speech_names(t),options=options,answering=choosing,

@@ -24,7 +24,9 @@ Start a call once. Speak a task, interrupt it, change your mind, or answer a que
 * Optional [DeepSeek](https://api-docs.deepseek.com/) visual planning through the `deepseek-flash` alias. Model aliases can change. Detailed usage is available in settings.
 * Optional integrations with installed MuMu Player devices and supported NVIDIA GPUs. No game, emulator or commercial service credential is included.
 
-Speech is processed on the device. When cloud planning is needed, recognized text, task context and screen images may be sent to DeepSeek and billed to your account. Sensitive actions may require an explicit answer for that step. Keep credentials, protected data, and unrelated windows out of view. Use only software that you are authorized to control. This is an early release with limited support for custom-drawn interfaces, protected surfaces and elevated processes.
+Speech is processed on the device. When cloud planning is needed, recognized text, task context and screen images may be sent to DeepSeek and billed to your account. Live actions can run immediately without a second approval. You can still choose between ambiguous targets. The assistant skips detected out-of-scope actions and tries independent remaining steps.
+
+When a control cannot be located after a retry, CueTern can consult Microsoft, Google or MuMu help for supported applications and topics. Only fixed product names and topic terms or fixed article IDs are used in these requests. The original task, credentials and screenshots stay out of help queries. See [the data flow](SECURITY.md). Keep sensitive material and unrelated windows out of view. Use only software you are authorized to control. Recognition can fail on custom-drawn, protected or elevated windows.
 
 See [security and privacy](SECURITY.md), [validation](docs/validation.md), [project structure](docs/architecture.md) and [changes](CHANGELOG.md).
 

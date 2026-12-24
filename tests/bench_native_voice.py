@@ -86,7 +86,6 @@ async def run():
                 UserInputMonitor=lambda *a,**kw:NS(start=lambda:NS(idle_for=lambda:10,error=None,stop=lambda:None))
             ).items():
                 ctx.enter_context(patch.object(w,key,value))
-            ctx.enter_context(patch.object(w.Job,"confirm",return_value=False))
             ctx.enter_context(patch.object(w.Handoff,"start",return_value=False))
             ctx.enter_context(patch.object(w.PanelBrain,"acting",return_value=contextlib.nullcontext()))
             start=time.monotonic()

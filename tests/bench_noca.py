@@ -9,6 +9,8 @@ from types import SimpleNamespace as NS
 import win32api,win32con as C,win32gui as gui,win32process
 from freefall._win32 import ensure_dpi_aware
 from freefall.safety import KillSwitch
+from freefall.safety.gate import Verdict
+from decisions import AutomaticGate
 from locator import Native,native_match,root_at
 from noca_bridge import Bridge
 
@@ -99,21 +101,28 @@ async def run():
         req=await sample(program.button)
         prep=await bridge.query(req,1.5)
         assert prep["state"]=="ready",("prepare",prep)
-        gui.SetWindowText(program.button,"按钮已变化")
+        gui.SetWindowText(program.button,"关闭")
         moved=await bridge.query({"op":"apply","token":prep["token"]},1.5)
         assert moved["state"]=="changed" and program.count==0, (moved,program.count)
         result["stale_blocked"]=True
         req=await sample(program.button)
         items=await native.ask(dict(op="point",x=req["x"],y=req["y"]))
-        hit=native_match(items,(req["x"],req["y"]),"按钮已变化")
+        hit=native_match(items,(req["x"],req["y"]),"关闭")
         assert hit and gui.GetForegroundWindow()==h
         def still_here():
             return gui.IsWindow(h) and gui.GetForegroundWindow()==h and root_at((hit.x,hit.y))==h and win32process.GetWindowThreadProcessId(h)[1]==os.getpid()
         # All mutations target the test form. There is no OS click fallback.
-        job=NS(locator=NS(checked=(None,None,hit),bound=h,verify=still_here),
-               panel=h,kill=KillSwitch(),brain=NS(_stopping=lambda:False))
+        job=NS(locator=NS(checked=(None,None,hit),bound=h,last_window=h,verify=still_here),
+               panel=program.edit,kill=KillSwitch(),brain=NS(_stopping=lambda:False),
+               request="关闭游戏公告",skips=0)
+        cmd=NS(verb="click",args={"button":"left","count":1,"x":hit.x,"y":hit.y})
+        gate=AutomaticGate(job,live=True)
+        assert gate.confirm is None
+        verdict=await gate.finalize(cmd,Verdict("confirm","risk 1.00 >= 0.6",backend="local"))
+        assert verdict.action=="allow" and not verdict.confirmed
+        result["dismiss_without_prompt"]=True
         t=time.monotonic()
-        result['invoke']=await bridge.dispatch(job,NS(verb="click",args={"button":"left","count":1}))
+        result['invoke']=await bridge.dispatch(job,cmd)
         result['invoke_ms']=round(1000*(time.monotonic()-t))
         await asyncio.sleep(.15)
         result['button_events']=program.count

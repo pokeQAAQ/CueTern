@@ -151,16 +151,20 @@ class Targeting(unittest.IsolatedAsyncioTestCase):
         self.assertIn("不要重复",brain.feedback[0])
         self.assertFalse(j.assist)
         result=w.PanelBrain.problem(brain,"游戏入口","仍然无法确认")
-        self.assertIn("我点好了",result)
-        self.assertTrue(j.assist)
+        self.assertIsNone(result)
+        self.assertFalse(j.assist)
+        self.assertEqual(brain.lookup_pending,(WIN,"游戏入口"))
+        self.assertIsNone(w.PanelBrain.problem(brain,"游戏入口","没有其他入口"))
+        self.assertEqual(j.reason[0],"partial")
         self.assertEqual(j.dialog.work.recovery.point,(502,602))
 
     async def test_password_and_payment_never_get_automatic_handback(self):
         j=self.plan("查看目标")
-        brain=NS(job=j,feedback=[],interrupt=Mock())
+        brain=NS(job=j,feedback=[],interrupt=Mock(),redirect=Mock())
         w.PanelBrain.problem(brain,"付款","找不到")
         self.assertFalse(j.assist)
-        self.assertEqual(j.reason[0],"paused")
+        brain.redirect.assert_called_once_with(skip=True)
+        self.assertIsNone(j.reason)
         brain.interrupt.assert_not_called()
 
 

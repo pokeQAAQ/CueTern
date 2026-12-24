@@ -96,95 +96,130 @@ class GuardTests(unittest.IsolatedAsyncioTestCase):
             self.backend.post(OSEvent("key_down", key="a"))
         self.assertEqual(self.dispatch.call_count, 2)
 
-    async def prompt(self):
-        pending = asyncio.create_task(self.job.confirm(object(), SimpleNamespace(reason="offline")))
-        await asyncio.sleep(0)
-        self.assertEqual(self.send.call_args.args, ("confirm", 7))
-        self.assertTrue(self.job.token)
-        self.assertEqual(self.send.call_args.kwargs["token"], self.job.token)
-        self.assertEqual(self.send.call_args.kwargs["target"], TARGET)
-        return pending
+    def gate(self,text="关闭游戏公告",caption="关闭"):
+        self.enterContext(patch.object(worker.decisions,"win32gui",self.gui))
+        self.enterContext(patch.object(worker.decisions,"root_at",return_value=TARGET))
+        self.gui.GetWindowRect.return_value=(0,0,1200,800)
+        self.job.live=True
+        self.job.demo=False
+        self.job.request=self.job.dialog.work.utterance=text
+        self.job.dialog.work.mode="new"
+        self.hit=SimpleNamespace(x=235,y=135,label=caption,method="控件",
+              element={"name":caption,"enabled":True,"role":"Button","aid":"test"})
+        self.job.locator=SimpleNamespace(last_window=TARGET,checked=(0,None,self.hit),
+                                      bound=TARGET,verify=lambda:True)
+        self.click=SimpleNamespace(verb="click",args={"x":235,"y":135,"button":"left"})
+        return worker.decisions.AutomaticGate(self.job,live=True)
 
-    def assert_dismissed(self):
-        self.send.assert_called_with("dismiss", 7)
-        self.assertEqual(self.job.token, "")
-        self.assertIsNone(self.job.answer)
-        self.dispatch.assert_not_called()
+    async def resolve(self,gate,cmd=None,reason="risk 1.00 >= 0.6",force=False):
+        v=worker.Verdict("confirm",reason,backend="local",force=force)
+        checked=await asyncio.wait_for(gate.finalize(cmd or self.click,v),.25)
+        self.assertFalse(checked.confirmed)
+        self.assertIsNone(gate.confirm)
+        self.send.assert_not_called()
+        return checked.action
 
-    async def test_same_target_approval(self):
-        pending = await self.prompt()
-        self.job.answer.set_result(True)
-        self.assertTrue(await pending)
-        self.assert_dismissed()
+    async def test_dismiss_does_not_open_any_challenge(self):
+        for label in ["关闭","关闭公告","关闭按钮","×","X","知道了","稍后再说","Close","Dismiss"]:
+            with self.subTest(label=label):
+                self.assertEqual(await self.resolve(self.gate(caption=label)),"allow")
 
-    async def test_changed_target_rejects_approval(self):
-        pending = await self.prompt()
-        self.gui.GetForegroundWindow.return_value = TARGET + 1
-        self.job.answer.set_result(True)
-        self.assertFalse(await pending)
-        self.assert_dismissed()
+    async def test_caption_bar_never_substitutes_for_announcement(self):
+        gate=self.gate()
+        self.hit.x,self.hit.y=1180,15
+        self.assertEqual(await self.resolve(gate),"deny")
+        cmd=SimpleNamespace(verb="press",args={"keys":["alt","f4"]})
+        self.assertEqual(await self.resolve(gate,cmd),"deny")
+        self.job.dialog.work.utterance="关闭当前窗口"
+        self.assertEqual(await self.resolve(gate,cmd),"allow")
+        self.assertEqual(await self.resolve(gate),"allow")
+        self.job.dialog.work.utterance="关闭当前标签页"
+        self.assertEqual(await self.resolve(gate,cmd),"deny")
+        cmd.args["keys"]=["ctrl","w"]
+        self.assertEqual(await self.resolve(gate,cmd),"allow")
 
-    async def test_user_decline(self):
-        pending = await self.prompt()
-        self.job.answer.set_result(False)
-        self.assertFalse(await pending)
-        self.assert_dismissed()
-
-    async def test_voice_is_one_turn_and_one_exact_action(self):
-        self.job.action_label="发送"
-        pending=await self.prompt()
-        self.assertEqual(self.job.phrase,"确认发送")
-        self.assertNotIn(self.job.phrase,self.job.cue)
-        phone=SimpleNamespace(id=7,turn=4,muted=asyncio.Event(),closed=asyncio.Event(),speaking=False)
-        msg=dict(id=7,spoken=True,call=7,turn=4,yes=True,token=self.job.token,text="确认发送")
-        self.job.spoken_reply=(7,4,self.job.token)
-        self.job.respond(dict(msg,token="old"),phone)
-        self.assertFalse(self.job.answer.done())
-        self.job.respond(msg,phone)
-        self.assertTrue(await pending)
-        self.job.respond(msg,phone)
-        self.assert_dismissed()
-
-    async def test_late_speech_does_not_resume(self):
-        self.job.action_label="删除记录"
-        pending=await self.prompt()
-        phone=SimpleNamespace(id=7,turn=5,muted=asyncio.Event(),closed=asyncio.Event(),speaking=False)
-        self.job.spoken_reply=(7,4,self.job.token)
-        msg=dict(id=7,spoken=True,call=7,turn=4,yes=True,token=self.job.token,text="确认删除")
-        self.job.respond(msg,phone)
-        self.assertFalse(await pending)
-        self.assert_dismissed()
-
-    async def test_direction_is_not_consent(self):
-        for x in ("确认","同意","你自己处理","确认发送吗","我不确认发送","确认付款","不要发送","确认发送？",
-                  "他说确认发送","点击确认发送","我选第一个","别发","发送消息","请帮我确认发送"):
-            self.assertNotEqual(worker.decisions.reply(x,"确认发送"),"accept",x)
-        self.assertEqual(worker.decisions.reply("确认发送。","确认发送"),"accept")
-        self.assertEqual(worker.decisions.reply("取消","确认发送"),"refuse")
-        self.assertEqual(worker.decisions.reply("改成只读","确认发送"),"other")
-        self.assertEqual(worker.interpret("确认发送")["action"],"ask")
-        self.assertEqual(worker.interpret("确认付款")["action"],"ask")
+    async def test_real_objective_is_not_an_acknowledgement(self):
+        for text in ("确认","同意","你自己处理","确认发送吗","我不确认发送","确认付款","不要发送","确认发送？",
+                     "他说确认发送","我选第一个","别发","请帮我确认发送","点击发送之前先看看"):
+            self.assertFalse(worker.decisions.named_action(text,"发送"),text)
+        for text in ("点击发送","请点「发送」","发送"):
+            self.assertTrue(worker.decisions.named_action(text,"发送"),text)
+        self.assertEqual(worker.interpret("确认发送")["action"],"ignore")
+        self.assertEqual(worker.interpret("确认这一步")["action"],"ignore")
         self.assertEqual(worker.interpret("输入确认付款")["action"],"submit")
 
-    async def test_stop_takes_precedence_over_approval(self):
-        pending = await self.prompt()
-        self.job.kill.trigger("test")
-        self.job.answer.set_result(True)
-        self.assertFalse(await pending)
-        self.assert_dismissed()
+    async def test_exact_action_runs_once_and_send_again_is_not_replayed(self):
+        gate=self.gate("点击发送","发送")
+        self.assertEqual(await self.resolve(gate),"allow")
+        self.assertEqual(await self.resolve(gate,reason="sends again: repeated",force=True),"deny")
+        self.job.dialog.restored=True
+        self.assertEqual(await self.resolve(gate),"deny")
 
-    async def test_cancel_pending_prompt(self):
-        self.job.task = await self.prompt()
-        self.job.abort("stopped", "test")
-        with self.assertRaises(asyncio.CancelledError):
-            await self.job.task
-        self.assert_dismissed()
+    async def test_deny_and_sensitive_targets_do_not_emit_prompt(self):
+        gate=self.gate()
+        denied=await gate.finalize(self.click,worker.Verdict("deny","blocked"))
+        self.assertEqual(denied.action,"deny")
+        for reason in ["always asks: credentials","secure field","signature","sends again: repeat"]:
+            self.assertEqual(await self.resolve(gate,reason=reason,force=True),"deny")
+        self.hit.element["secure"]=True
+        self.assertEqual(await self.resolve(gate),"deny")
 
-    async def test_no_prompt_if_panel_or_no_foreground(self):
-        for hwnd in (PANEL, 0):
-            self.gui.GetForegroundWindow.return_value = hwnd
-            self.assertFalse(await self.job.confirm(object(), SimpleNamespace(reason="offline")))
+    async def test_shortcut_cannot_bypass_skipped_action(self):
+        gate=self.gate("阅读不要付款","立即付款")
+        self.assertEqual(await self.resolve(gate,force=True),"deny")
+        self.job.skips=1
+        for keys in (["return"],["space"],["ctrl","return"]):
+            cmd=SimpleNamespace(verb="press",args={"keys":keys})
+            self.assertEqual((await gate.finalize(cmd,worker.Verdict("allow"))).action,"deny")
         self.send.assert_not_called()
+
+    async def test_login_status_is_not_a_login_action(self):
+        gate=self.gate("查看登录状态","登录状态")
+        self.hit.role="Button"
+        reason='always asks: credentials: button "登录状态"'
+        self.assertEqual(await self.resolve(gate,reason=reason,force=True),"allow")
+        self.assertEqual(await self.resolve(gate,reason="secure field",force=True),"deny")
+        self.hit.element["name"]="立即登录"
+        self.assertEqual(await self.resolve(gate,reason=reason,force=True),"deny")
+        self.hit.element["name"]="登录状态"
+        self.hit.method="局部复核"
+        self.assertEqual(await self.resolve(gate,reason=reason,force=True),"deny")
+        self.hit.method="本机文字"
+        self.job.request="不要查看登录状态"
+        self.assertEqual(await self.resolve(gate,reason=reason,force=True),"deny")
+
+    async def test_cancel_or_switch_prevents_injection(self):
+        gate=self.gate()
+        for hwnd in (PANEL,0,TARGET+1):
+            self.gui.GetForegroundWindow.return_value=hwnd
+            self.assertEqual(await self.resolve(gate),"deny")
+        self.gui.GetForegroundWindow.return_value=TARGET
+        self.job.locator.verify=lambda:False
+        self.assertEqual(await self.resolve(gate),"deny")
+        self.job.locator.verify=lambda:True
+        self.job.kill.trigger("stop")
+        self.assertEqual(await self.resolve(gate),"deny")
+
+    def test_permission_rephrasing_never_becomes_a_real_choice(self):
+        for prompt in ("要关闭吗？输入「确认关闭」或「取消」。","这一步可能改变当前内容。输入「确认这一步」或「取消」。",
+                       "请确认是否继续？｜继续｜取消","是否允许我操作？","要不要我点一下？","请你确认删除",
+                       "Do you want me to continue?", "请手动点击按钮。","继续还是取消？","可以继续吗？",
+                       "请给出决定｜拒绝｜仅允许这一次","继续执行吗？","关闭吗？"):
+            self.assertTrue(worker.decisions.asks_permission(prompt),prompt)
+        for prompt in ("选择哪个文件？｜春季｜夏季","请确认你想要哪一个？｜左边｜右边",
+                       "窗口里有两个关闭按钮，你指的是哪一个？","已确认结果。","已关闭。"):
+            self.assertFalse(worker.decisions.asks_permission(prompt),prompt)
+
+    def test_restore_does_not_revive_obsolete_action_challenges(self):
+        d=worker.Conversation()
+        d.submit(dict(live=True,text="返回游戏主界面"))
+        d.complete("asked","要关闭吗？输入「确认关闭」或「取消」。")
+        restored=worker.Conversation.from_snapshot(d.snapshot())
+        self.assertEqual(restored.status,"partial")
+        self.assertFalse(restored.reply)
+        self.assertNotIn("确认关闭",str(restored.recent))
+        restored.submit(dict(live=True,text="你自己想办法"))
+        self.assertNotIn("确认关闭",restored.prompt())
 
     async def test_once_only_move_before_replanning_occluded_click(self):
         async def blocked(*args):

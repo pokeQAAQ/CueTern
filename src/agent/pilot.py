@@ -14,6 +14,7 @@ from freefall.act.mapping import Mapping
 from freefall.commands import quote
 from locator import Changed, RISKY, variants, native_candidates, native_match, field_intent, field_match, root_at
 import launch
+from decisions import title_close
 
 
 @dataclass(frozen=True)
@@ -24,6 +25,7 @@ class Intent:
 
 
 _KEYS={
+    "关闭标签页":"ctrl+w","关闭当前标签页":"ctrl+w","关掉当前标签页":"ctrl+w",
     "新建标签页":"ctrl+t","打开新标签页":"ctrl+t","新建一个标签页":"ctrl+t","新开一个标签页":"ctrl+t",
     "下一个标签页":"ctrl+tab","上一个标签页":"ctrl+shift+tab",
     "返回上一页":"alt+left","回到上一页":"alt+left","前进一页":"alt+right",
@@ -36,6 +38,13 @@ _BUTTON=re.compile(r"^(?:在(?:当前)?(?:屏幕|页面|窗口|界面)(?:上|里
 _SEARCH=re.compile(r"^(?:(?:用|在)(?:默认)?(?:浏览器|edge|chrome)(?:浏览器)?(?:里|上|中)?[,，]?)?(?:然后|请|并且|顺便|并|再|帮我|接着|直接|去|上网|给我)*(?:搜一下|搜索一下|搜索|搜一搜|搜|查一下)(.{1,90})$",re.I)
 
 
+_PANEL=r"(?:当前|这个|这条|这层|那个|上面的|游戏里的|游戏内的)?(?:游戏|活动|系统)?(?:公告|弹窗|提示|弹框|通知|遮罩|浮层|广告|对话框)"
+_CORNER=r"(左上|右上|左下|右下)(?:角|方)?(?:的)?"
+_DISMISS=re.compile(r"^(?:(?:点一下|点击|点|按下|关闭|关掉)?(?:"+_PANEL+r"的?)?(?:"+_CORNER+r")?"
+                    r"(?:关闭|关掉|叉叉?|叉号|小叉|[xX×✕✖])(?:按钮|图标|键)?|"
+                    r"(?:关闭|关掉|关一下|收起|跳过)"+_PANEL+r"|(?:把)?"+_PANEL+r"(?:关闭|关掉|关了|收起))(?:吧|一下)?$")
+
+
 def parse(text,browser=False):
     raw=unicodedata.normalize("NFKC",text).strip(" \t。！!，,")
     if len(raw)>140 or _PRIVATE.search(raw) or any(c in raw for c in '\t\n\r|"\\｜'):
@@ -44,6 +53,9 @@ def parse(text,browser=False):
     clean=re.sub(r"\s+","",clean)
     if _MULTIPLE.search(clean) or re.search(r"[?？]|点错|点完|点过|点了|点好|点这里|点那里",clean):
         return None
+    close=_DISMISS.fullmatch(clean)
+    if close and clean not in ("关闭","关掉","x","X","×","叉"):
+        return Intent("click","关闭",close[1] or "overlay")
     if browser:
         key=re.sub(r"^(?:帮我|请|把|给我|切换到|切到|转到|跳到|在浏览器里)*","",clean).removesuffix("吧")
         if key in _KEYS:
@@ -250,10 +262,21 @@ class LocalPilot:
         intent=self.intent
         label=intent.value
         hits=await self.candidates(label)
+        def within(h):
+            if label!="关闭" or not intent.side:
+                return True
+            if title_close(self.hwnd,h):
+                return False
+            if intent.side=="overlay":
+                return True
+            left,top,right,bottom=win32gui.GetWindowRect(self.hwnd)
+            return (("左" in intent.side)==(h.x<(left+right)/2) and
+                    ("上" in intent.side)==(h.y<(top+bottom)/2))
+        hits=[h for h in hits if within(h)]
         selected=self.flow.selected.get("control")
         if not hits and intent.kind=="click" and self.check():
             try:
-                hits=await self.job.locator.text_candidates(self.hwnd,label,frame)
+                hits=[h for h in await self.job.locator.text_candidates(self.hwnd,label,frame) if within(h)]
             except Changed as exc:
                 self.abort("paused",str(exc))
         if selected:
@@ -261,7 +284,7 @@ class LocalPilot:
             if len(hits)!=1:
                 self.flow.selected.pop("control",None)
                 self.abort("paused","刚才选中的控件已经移动，请重新说出目标。")
-        if len(hits)>1 and intent.side:
+        if len(hits)>1 and len(intent.side)==1:
             axis=(lambda h:h.x) if intent.side in "左右" else (lambda h:h.y)
             ranked=sorted(hits,key=axis,reverse=intent.side in "右下")
             if abs(axis(ranked[0])-axis(ranked[1]))>=18:

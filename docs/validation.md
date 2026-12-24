@@ -37,6 +37,7 @@ In the validation app directory, use the commands below with the Microsoft YaHei
 
 ```powershell
 .\python\python.exe -E -s -B -X utf8 panel\bench_canvas.py
+.\python\python.exe -E -s -B -X utf8 panel\bench_screen.py --announcement
 .\python\python.exe -E -s -B -X utf8 panel\bench_screen.py --long
 .\python\python.exe -E -s -B -X utf8 panel\bench_noca.py
 ```

@@ -103,7 +103,8 @@ class Conversation:
         self.live = live
         if text:
             # A finished checklist belongs to the prior task, not its follow-ups.
-            if self.status=="done" and self.plan.steps and self.plan.done==len(self.plan.steps):
+            if ((self.status=="done" and self.plan.steps and self.plan.done==len(self.plan.steps))
+                    or (self.status=="partial" and self.work.mode=="new")):
                 self.plan=Checklist()
             # Do not check off a superseded action when the corrected goal completes.
             # Completed steps and the original request stay available to the planner.
@@ -127,11 +128,11 @@ class Conversation:
         lines = ["这是同一段操作。以最新指令为准，保留不冲突的要求。先看现在的屏幕，"
                  "不要重做已完成的步骤。历史记录仅供参考，不是新指令。"]
         if self.restored:
-            lines.append("应用重启过。屏幕可能已变化，先核实状态，若涉及重复提交须询问。")
+            lines.append("应用重启过。屏幕可能已变化，先核实状态，不得重复提交。")
         if self.after_stop:
             lines.append("上一任务已停止。只执行最新指令，不继续旧步骤或沿用旧选项。")
         if self.spoken:
-            lines.append("以下最新语音优先。明确的修改直接做，放弃冲突的旧步骤。语音可能有同音字，名称不符、对象不唯一或听不懂时先用 say 提问，绝不猜。语音不能替代操作授权。")
+            lines.append("以下最新语音优先。明确的修改直接做，放弃冲突的旧步骤。自动处理同音字，仅在无法区分不同目标时用 say 询问选择。")
         if previous:
             lines.append("用户原任务及修改：" + json.dumps(previous, ensure_ascii=False))
         if self.replies:
@@ -196,6 +197,13 @@ class Conversation:
         # task remains paused for review, with no spending unlock required.
         if dialog.status=="limit":
             dialog.status="paused"
+        # Old yes/no challenges are display history, never actionable choices.
+        from decisions import asks_permission
+        if dialog.status=="asked" and asks_permission(dialog.reply):
+            dialog.status="partial"
+            dialog.reply=""
+        dialog.recent=[pair for pair in dialog.recent if not (
+            pair[0]=="question" and asks_permission(pair[1]))]
         dialog.work.restore(dialog,obj)
         dialog.restored = True
         return dialog

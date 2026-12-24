@@ -174,7 +174,7 @@ def native_match(items, point, label):
         if not(l <= x < l+w and t <= y < t+h):
             continue
         if el["secure"]:
-            raise Protected("这是密码框，请自行完成后说「继续」。")
+            raise Protected("密码框")
         field=field_match(el,kind)
         if field and el["enabled"] and 20<=w<=3600 and h<=125:
             # Place editable focus away from the clear, mic or dropdown icons.
@@ -454,7 +454,9 @@ class Locator:
                           or (item.get("role") in ROLES|{"Edit"} and item.get("name")
                               and norm(item["name"]) not in variants(label)) for item in items):
             raise Protected("文字所在位置与系统控件不一致，已暂停。")
-        if not hit and self.last_window:
+        # A window-wide name lookup could jump from an in-game close glyph
+        # to the OS caption button. Probe the requested area itself instead.
+        if not hit and self.last_window and "关闭" not in label and not canvas:
             hit=await self.look_up(self.last_window,label)
             if hit and self.job.live:
                 new_area=crop_area(img.size,hit.x-origin[0],hit.y-origin[1])
