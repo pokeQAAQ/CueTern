@@ -1,0 +1,33 @@
+# 安全与隐私 · Security and privacy
+
+## 数据去哪儿了
+
+| 内容 | 处理方式 |
+| --- | --- |
+| 麦克风音频 | 点击通话或测试麦克风才采集。声燕在内存中识别，桌面应用不把录音发往云端，不默认录音到文件。二次识别最多保留当前话语 24 秒的音频，未完成的复核可能在失效后短暂运行。 |
+| 任务文字 | 输入的文字、语音识别结果、执行上下文在需要视觉规划时可能发给 DeepSeek。 |
+| 屏幕 | 本机应用控制可免截图。屏幕定位可能截取当前显示器的画面。使用云端规划时，屏幕图像及局部放大图可能被发送，包含同屏无关内容。预演也可能发送图像。 |
+| 密钥 | 只在设置的密码框填写。保存到当前账户的 `%LOCALAPPDATA%\CueTern\key.dpapi`。不要在聊天、Issue、截图或日志里粘贴密钥。 |
+| 最近任务 | `%LOCALAPPDATA%\CueTern\previous.dpapi` 保存加密的任务文字、进度、答复及有限的动作信息。点击「新任务」清除。恢复只加载状态，需要新的用户指令。 |
+| 安装 | 安装器联网下载 Python、运行库与模型。清单在 [assets.lock.json](scripts/assets.lock.json) 和 [wheels.lock.json](scripts/wheels.lock.json)。它按文件大小和 SHA-256 核对下载内容。 |
+
+DPAPI 不能阻止同一 Windows 账户下的其他进程读取和解密文件。移除本机密钥不会撤销云端凭据。如果密钥曾泄露，请在 [DeepSeek 平台](https://platform.deepseek.com/api_keys) 撤销并创建新密钥。服务商数据处理与账单受其条款约束。
+
+## 使用边界
+
+- 先在没有敏感信息的窗口里预演。使用低权限的普通用户账户。实操能真实点击、输入和切换窗口。
+- 不建议在支付、签名、账号管理、密码管理器、医疗、生产系统或其他高风险界面使用。敏感动作保护存在误判可能，不能替代人工复核。
+- 网页、文档和图片可能包含诱导模型操作的恶意指令。不要授权助手执行屏幕上出现的不明命令，也不要在无人监督时保持通话。
+- 任何被麦克风捕获的人声都可能触发行为。回声消除不等同于声纹验证。耳机可减少串音。
+- 快速双按 Esc 紧急停止，挂断会结束通话。停止不能撤回已经发出的系统事件、网络请求或设备关机请求。静音会关掉语音输入，进行中的任务可以继续。
+- 「关闭模拟器」会结束目标安卓实例中的应用，可能丢失没有保存的进度。程序不强杀进程，也不关 Windows。请先保存。
+
+## 报告问题
+
+发现安全问题时，请在 GitHub 仓库的 Security 页面使用私密报告功能。如该功能不可用，请先联系维护者安排私密沟通。公开 Issue 只写脱敏复现步骤和版本号。不要公开漏洞利用细节、任务存档、真实屏幕内容或账户信息。
+
+## English summary
+
+The desktop app processes microphone audio locally. Recognized text, context and screenshots may be sent to DeepSeek for visual tasks, including preview. Keep unrelated and sensitive material off screen. Use your own key. Windows DPAPI protects the key and the latest checkpoint at rest for the current account. A process running under that account can still decrypt them. Remove a key in settings and separately revoke exposed keys with the provider.
+
+Keep a human present. Voice detection is not speaker authentication. Other voices or untrusted content on screen can influence actions. Double-tap Esc to stop. Already dispatched actions cannot be undone by stopping. Please report vulnerabilities privately using the Security tab and omit secrets and personal data.

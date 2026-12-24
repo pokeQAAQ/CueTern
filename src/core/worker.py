@@ -1,0 +1,1321 @@
+"""One private stdio connection per panel. A stopped plan is never resumed blindly."""
+import argparse
+import asyncio
+import json
+import os
+from pathlib import Path
+import re
+import secrets
+import sys
+import threading
+from types import SimpleNamespace
+
+import win32gui
+from freefall._win32 import ensure_dpi_aware
+from freefall.act.backend import make_input_backend
+from freefall.act.executor import Executor, ExecResult
+from freefall.act.interrupt import UserInputMonitor
+from freefall.act.windows import WindowsBackend
+from freefall.brain import Brain, BrainConfig
+from freefall.capture.backends import make_backend
+from freefall.capture.capturer import Capturer
+from freefall.capture.displays import cursor_position, pick_display, display_at
+from freefall.capture.ring import FrameRing
+from freefall.cli import watch_user_input
+from freefall.clock import SessionClock
+from service import PanelConfig as Config, DATA, credential, TOKEN_IN_TASK
+from freefall.decide import get_decider
+from freefall.providers import get_provider
+from freefall.providers._http import aclose_all
+from freefall.redact import redact
+from freefall.safety import KillSwitch, SafetyGate
+from freefall.tasks import TaskStore
+from freefall.types import DisplayGeometry
+from dialog import Conversation, Checkpoint
+from locator import Locator, Screen, Uncertain, Protected, Changed, RISKY, RepeatGuard
+from cooperate import Handoff
+from economy import Planner, PROFILES
+from freefall.commands import format_command
+from freefall.safety.gate import Verdict
+from speech import dictate, Listen, Steering, check_mic
+from phone import Phone, interpret
+import duplex
+from live_asr import libraries as speech_libraries, prepare as prepare_recognizer, normalize
+import launch
+import gpu
+import decisions
+from native_tasks import LocalRunner
+from sequence import launch_prefix
+from pilot import LocalPilot
+import pilot as local_pilot
+from noca_bridge import Bridge
+from intents import command, technical, speech_names
+
+ROOT = Path(__file__).resolve().parents[1]
+OUT = sys.stdout
+if __name__=="__main__":
+    # Keep the IPC pipe exclusively for JSON. Some native speech libraries
+    # print diagnostics to the C runtime's stdout, independently of Python.
+    OUT=os.fdopen(os.dup(sys.stdout.fileno()),"w",encoding="utf-8",buffering=1)
+    os.dup2(sys.stderr.fileno(),sys.stdout.fileno())
+sys.stdout = sys.stderr
+
+class PanelExecutor(Executor):
+    def __init__(self, owner, *args, **kw):
+        super().__init__(*args, **kw)
+        self.owner = owner
+
+    async def execute(self, cmd, frame):
+        pilot=getattr(self.owner,"pilot",None)
+        if self.live and pilot and not pilot.disabled and pilot.issued and cmd.verb in {"click","double","press","type"}:
+            if not pilot.allow_post(cmd):
+                self.owner.abort("paused","操作前目标发生变化，未继续。")
+                raise asyncio.CancelledError()
+            self.backend.locked_target=pilot.hwnd
+            if pilot.intent.kind=="search" and pilot.step>1 and (
+                    not await pilot.address() or (pilot.step==3 and not await pilot.search_matches())):
+                self.owner.abort("paused","搜索框或内容已变化，未继续。")
+                raise asyncio.CancelledError()
+        if self.live and cmd.verb=="type":
+            target=win32gui.GetForegroundWindow()
+            focused=await self.owner.locator.native.ask(dict(op="focus",x=0,y=0))
+            if focused and focused[0].get("secure"):
+                self.owner.abort("paused","检测到密码框，请手动完成后继续。")
+                raise asyncio.CancelledError()
+            if target!=win32gui.GetForegroundWindow():
+                self.owner.abort("paused","输入前窗口改变，请检查目标。")
+                raise asyncio.CancelledError()
+            self.backend.expected_target = target
+        if self.live and cmd.verb in {"click", "double"}:
+            bridge=getattr(self.owner,"bridge",None)
+            outcome=await bridge.dispatch(self.owner,cmd) if bridge else None
+            if outcome:
+                if outcome["state"]!="acted" or outcome.get("verified") is False:
+                    changed=outcome["state"] in ("expired","changed")
+                    self.owner.abort("paused","窗口或控件已变，之前的动作已作废。" if changed else
+                                     "暂时无法确认控件的结果。请先检查，不会重复点击。")
+                    raise asyncio.CancelledError()
+                if pilot and pilot.issued==cmd.verb and not pilot.disabled:
+                    pilot.semantic_method=outcome.get("method","")
+                    pilot.delivered()
+                # A successful Invoke has no generic UIA postcondition. Don't
+                # issue the same press while a slow application paints.
+                if outcome.get("method")=="invoke":
+                    self.owner.brain.repeats.acknowledge()
+                what={"focus":"已聚焦","select":"已选中","invoke":"已按下"}.get(outcome.get("method"),"已操作")
+                self.owner.progress(what+"「"+self.owner.locator.checked[2].label[:18]+"」",True)
+                return ExecResult(cmd,posted_t=self.clock.now(),injected=not outcome.get("already",False))
+            if not self.owner.locator.verify() or self.owner.kill.stopped or self.owner.brain._stopping():
+                self.owner.abort("paused", "点击前画面变化，已暂停。请核对后继续。")
+                raise asyncio.CancelledError()
+        result=await super().execute(cmd, frame)
+        if (self.live and pilot and not pilot.disabled and pilot.issued==cmd.verb
+                and result.error is None and result.injected):
+            pilot.delivered()
+        return result
+
+
+class PanelBrain(Brain):
+    """Stop before the next action even when a model appends commands to a question."""
+    def __init__(self, job, **kwargs):
+        super().__init__(**kwargs)
+        self.job = job
+        self.pin_hint = ""
+        self.hints.append(job.dialog.plan.summary())
+        flow=getattr(job.dialog,"work",None)
+        self.repeats = getattr(flow,"click_guard",None) or RepeatGuard()
+        if flow:
+            flow.click_guard=self.repeats
+        self.pending_label = ""
+        self.misses = 0
+        self.idle_checks = 0
+        self.repositioned = False
+        self.await_change=None
+        self.replan=False
+
+    def _plan(self,cmd):
+        plan=super()._plan(cmd)
+        p=getattr(self.job,"pilot",None)
+        if p and not p.disabled and p.field and p.intent.kind=="search" and p.step in (2,3) and (
+                cmd.verb=="type" or cmd.verb=="press" and cmd.args["keys"]==["return"]):
+            # Evaluate real, focused UIA evidence in the same gate as all
+            # other actions. Execution re-checks the window, focus and text.
+            plan["targets"]=list(plan.get("targets",[]))+[p.field]
+            plan["allow_fast"]=False
+        return plan
+
+    async def _settle(self):
+        pilot=getattr(self.job,"pilot",None)
+        direct=pilot and not pilot.disabled and pilot.accepted
+        # A local plan reports the issued action only. Focus/selection are
+        # checked via UIA and the next search step also verifies the field.
+        # Don't spend two full 1.5s timeouts observing an unchanged desktop.
+        # Leave the full observation window intact for model-planned actions.
+        prior=self.cfg.app_response_timeout_s
+        if direct:
+            if self._last_mutating_cmd is None:
+                self.cfg.app_response_timeout_s=.01
+            elif pilot.semantic_method:
+                self.cfg.app_response_timeout_s=.16
+            elif pilot.intent.kind in ("key","search"):
+                self.cfg.app_response_timeout_s=.36
+        try:
+            stable = await super()._settle()
+        finally:
+            self.cfg.app_response_timeout_s=prior
+        if not self.cfg.dry_run and not self._stopping() and self._turn_verbs and self._turn_verbs <= {"wait","note"}:
+            self.idle_checks += 1
+            if self.idle_checks>3:
+                self.job.abort("asked", "页面一直没有明显进展，怎么继续？｜再等一会儿｜我先手动操作")
+                raise asyncio.CancelledError()
+            self.job.progress("正在本机等待页面变化")
+            await self.ring.wait_change_after(self.clock.now(), min(4.5, 1.25*self.idle_checks))
+        else:
+            self.idle_checks = 0
+        return stable
+
+    async def _turn(self, turn):
+        self.pending_label = ""
+        self.click_sent = False
+        self.replan=False
+        if self.await_change is not None:
+            # Only reset the recovery budget once new pixels corroborate an
+            # action. A new prompt or a different label isn't progress.
+            if self.ring.changed_after(self.await_change):
+                self.job.dialog.work.recovery.progressed()
+            self.await_change=None
+        if turn == 1 and self.job.pin:
+            self.pin_hint = self.job.pin
+            self.hints.insert(0,self.pin_hint)
+        if turn>1 and self.pin_hint and self.pin_hint in self.hints:
+            self.hints.remove(self.pin_hint)
+        return await super()._turn(turn)
+
+    def problem(self,label,reason,*,has_point=True):
+        r=self.job.dialog.work.recovery
+        locator=self.job.locator
+        r.point=locator.last_point if has_point else None
+        r.foreground=locator.last_window if has_point else 0
+        n=r.failed(label,reason)
+        title="「"+r.blocked[:28]+"」"
+        if RISKY.search(label) or re.search("密码|口令|验证码|账号|验证登录|解锁",label):
+            self.job.abort("paused","还没核实"+title+"。涉及敏感操作，请核对后直接说明下一步。")
+            return None
+        if "多个同名" in str(reason):
+            # Ambiguity is not an invitation to click the nearest alternative.
+            return "有几个"+title+"，你指的是哪一个？可以说位置或旁边的文字。"
+        if n==1:
+            self.job.progress("没找到"+title+"，正在换一种方法",True)
+            self.feedback.append("这次点击未执行。"+str(reason)+" "+r.guidance())
+            self.replan=True
+            self.interrupt("needs_replan")
+            return None
+        r.allow_handoff=True
+        self.job.assist=True
+        if r.manual_target:
+            return "你已处理了上一步。现在还没找到"+title+"。可以直接说下一步要做什么。"
+        if r.delivered:
+            return "仍没看到"+title+"。先停在这里，不再重复尝试。可以说具体位置或「我点好了」。"
+        return "还没找到"+title+"。我可以换个办法，你也可以直接点这一步。｜换个办法｜我点好了，继续"
+
+    async def relocate(self,cmd,frame,assessment,plan):
+        label, self.pending_label = self.pending_label, ""
+        old = await assessment if assessment else None
+        if old and old.action == "deny":
+            return assessment, None
+        try:
+            flow=getattr(getattr(self.job,"dialog",None),"work",None)
+            if flow and flow.recovery.already_handled(label,None):
+                raise Uncertain("用户已经处理这个目标。不要重复点击。")
+            (x,y), hit = await self.job.locator.refine(frame,cmd,label)
+        except Protected as exc:
+            self.job.abort("paused",str(exc))
+            return assessment,None
+        except Changed as exc:
+            self.misses += 1
+            if self.misses >= 2:
+                if flow:
+                    return assessment,self.problem(label,exc)
+                return assessment, "连续两次无法定位，应该怎样继续？｜重新查找指定目标｜我先手动操作"
+            self.feedback.append(str(exc))
+            self.replan=True
+            self.interrupt("needs_replan")
+            return assessment,None
+        except Uncertain as exc:
+            if (not self.repositioned and self.job.live and not self.job.demo
+                    and "被悬浮窗遮住" in str(exc) and not self._stopping()):
+                # Move our own window once. Discard this click completely. A new
+                # observation, target label and safety decision are mandatory.
+                self.repositioned=True
+                send("uncover",self.job.id)
+                await asyncio.sleep(.28)
+                self.feedback.append("侧栏已移开，请根据新画面重新定位。")
+                self.replan=True
+                self.interrupt("needs_replan")
+                return assessment,None
+            if flow:
+                return assessment,self.problem(label,exc)
+            what = "「"+label+"」" if label else "目标"
+            return assessment, str(exc)+" 要如何处理"+what+"？｜换一个位置查找｜我先手动操作"
+        if self._stopping():
+            return assessment,None
+        self.misses=0
+        cmd.args.update(x=x,y=y)
+        cmd.raw=format_command(cmd)
+        # Keep the model's next-turn coordinate history aligned to the corrected hit.
+        if self.space=="norm1000":
+            args=dict(cmd.args,x=round((x+.5)*1000/frame.width),y=round((y+.5)*1000/frame.height))
+            from dataclasses import replace
+            cmd.source=format_command(replace(cmd,args=args))
+        self._pointer_at=(x,y)
+        self.job.progress(hit.method+"定位  ·  "+hit.label[:20],True)
+        # A prior sentence such as "open the game and sign in" must not
+        # cause every navigation click to inherit the risk of signing in.
+        # Keep the previous hard decision and re-assess the actual named hit.
+        routine=(not (old and old.action=="confirm" and not decisions.only_score(old))
+                 and decisions.routine_click(self.job,cmd,hit,label))
+        context = ("target: "+hit.label if routine else "Task: "+self.task+" / target: "+hit.label)
+        refined = dict(plan or {})
+        refined["targets"] = list(refined.get("targets",[]))+[{"role":hit.role,"name":hit.label,"title":hit.label}]
+        refined["allow_fast"]=False
+        verdict = await self.gate.assess(cmd,frame,context,**refined)
+        if verdict.action=="allow":
+            if old and old.action=="confirm" and not (routine and decisions.only_score(old)):
+                verdict=old
+            elif RISKY.search(label+" "+hit.label):
+                verdict=Verdict("confirm","请确认此操作："+hit.label,force=True)
+        self.job.action_label=hit.label
+        checked = asyncio.get_running_loop().create_future()
+        checked.set_result(verdict)
+        return checked,None
+
+    async def _dispatch(self, cmd, timing, frame, assessment=None, plan=None):
+        question = None
+        self.job.action_label = ""
+        if cmd.verb == "note":
+            match = re.match(r"^目标[｜|:：]\s*(.+)",cmd.args["text"])
+            if match and not self._stopping():
+                self.pending_label = match.group(1).strip()[:60]
+                if assessment:
+                    assessment.cancel()
+                return
+        if (cmd.verb=="done" and not self.cfg.dry_run and not self._stopping()
+            and self._turn_verbs.intersection({"press","type","click","double","drag","scroll"})):
+            if assessment:
+                assessment.cancel()
+            self.feedback.append("本轮操作后必须先看新图核实。确认成功则只用 done 给出结果，不要重复操作。")
+            return
+        if cmd.verb in {"click","double"} and self.job.locator and not self._stopping():
+            if self.click_sent:
+                if assessment:
+                    assessment.cancel()
+                self.feedback.append("本轮只执行第一个点击。请重新查看屏幕后再决定下一步。")
+                self.interrupt("needs_replan")
+                return
+            assessment, question = await self.relocate(cmd,frame,assessment,plan)
+            if self._stopping() or self.replan:
+                return
+            self.click_sent=True
+        if (cmd.verb in {"say","done"} and not self.cfg.dry_run and self.job.locator and
+                not self._stopping() and mechanical_miss(cmd.args["text"])):
+            if assessment:
+                assessment.cancel()
+            # A planning failure has no trusted location. In particular don't
+            # watch for a click at a previous unrelated step's coordinates.
+            item=re.search(r"[「“](.{1,30}?)[」”]",cmd.args["text"])
+            label=self.pending_label or (item[1] if item else "") or self.job.dialog.work.recovery.blocked
+            question=self.problem(label or "指定的控件","尚未找到这个控件。",has_point=False)
+            if self._stopping() or self.replan:
+                return
+        elif cmd.verb == "say":
+            text = cmd.args.get("text","")
+            if re.search(r"[?？｜|]|请选择|请确认|不确定|无法判断|请告诉我", text):
+                question = text
+        if not question and cmd.verb=="done" and re.search(r"没找到|没有找到|找不到|未找到|无法确定|无法判断|无法识别|不确定|请选择|请确认",cmd.args["text"]):
+            question = cmd.args["text"]+" 要我怎么继续？｜再仔细检查一次｜我先手动操作"
+        if cmd.verb in {"click","double"} and not self.cfg.dry_run:
+            x, y = cmd.args["x"], cmd.args["y"]
+            if not question and self.repeats.stuck(x,y,self.job.action_label,frame,
+                                                    getattr(self.job.locator,"last_window",0)):
+                reason=("操作回到了相同的页面，停止来回点击。先找其他入口，或说明缺少什么。"
+                        if self.repeats.loop else "相同操作后页面没有变化，不要再点击。")
+                question = self.problem(self.job.action_label,reason)
+                if self._stopping() or self.replan:
+                    return
+        elif cmd.verb in {"type","press","drag","scroll"}:
+            self.repeats = RepeatGuard()
+            if getattr(self.job.dialog,"work",None):
+                self.job.dialog.work.click_guard=self.repeats
+        if question and not self._stopping():
+            if assessment is not None:
+                assessment.cancel()
+            self.job.abort("asked", redact(question)[:1200])
+            return
+        if not self._stopping():
+            self.job.log("dispatch 0 " + cmd.raw)
+        await super()._dispatch(cmd, timing, frame, assessment, plan)
+        if (not self._stopping() and not self.cfg.dry_run and frame and
+                cmd.verb in {"press","type","click","double","drag","scroll"} and cmd.verb in self._turn_verbs):
+            self.await_change=frame.t
+        if cmd.verb == "note" and not self._stopping():
+            if self.job.dialog.plan.update(cmd.args["text"]):
+                self.job.publish()
+            self.hints[-1] = self.job.dialog.plan.summary()
+        if cmd.verb == "answer" and not self._stopping():
+            self.job.log('say: "' + cmd.args["text"] + '"')
+
+
+def send(event, id=0, **data):
+    print(json.dumps(dict(event=event, id=id, **data), ensure_ascii=True), file=OUT, flush=True)
+
+
+class GuardedInput(WindowsBackend):
+    """Check each SendInput batch, including individual pasted characters."""
+    def __init__(self, job):
+        super().__init__()
+        self.job = job
+        self.releasing = False
+        self.typing = None
+        self.expected_target = None
+        self.locked_target = 0
+
+    def post(self, event):
+        self.releasing = event.kind in {"mouse_up", "key_up"} or (
+            self.job.kill.stopped and event.kind == "mouse_drag")
+        if not self.releasing and event.kind.startswith(("mouse", "scroll")):
+            pos = win32gui.GetCursorPos() if event.x is None else (int(event.x), int(event.y))
+            if self.job.inside(pos):
+                self.job.abort("paused", "目标被悬浮窗挡住，请拖开窗口后继续。")
+                raise RuntimeError("panel in the way")
+        self.in_text = event.kind=="unicode"
+        self.typing = self.expected_target if self.in_text else None
+        super().post(event)
+
+    def _dispatch(self, inputs):
+        if not self.releasing:
+            front = win32gui.GetForegroundWindow()
+            if not front or front == self.job.panel or not win32gui.IsWindow(self.job.panel):
+                self.job.abort("paused", "悬浮窗正在接收输入，已暂停。")
+            if (self.typing and front!=self.typing) or (self.locked_target and front!=self.locked_target):
+                self.job.abort("paused", "输入目标已变化，停止输入。")
+            if self.in_text and not self.typing:
+                self.typing=front
+            if self.job.kill.stopped:
+                raise RuntimeError("interrupted")
+        super()._dispatch(inputs)
+
+
+class Demo:
+    name = "offline"
+
+    def __init__(self, job):
+        self.job = job
+
+    def grab(self, display, max_edge):
+        from PIL import Image
+        return Image.new("RGB", (800, 450), "#eaf0fa")
+
+    async def stream(self, messages, **kwargs):
+        send("fixture", self.job.id, text=messages[-1].content)
+        if self.job.dialog.requests[-1] in {"分步测试","找到季度报告，核对名称后打开"}:
+            yield 'note "计划｜查找文件｜核对名称｜打开文件"\nnote "完成｜1｜看到了两个文件"\nsay "选择哪个文件？｜春季｜夏季"\n'
+            return
+        if self.job.dialog.requests[-1] == "测试分支":
+            yield 'say "打开哪个文件？｜草稿一｜草稿二"\nclick 40 40\n'
+            return
+        if (self.job.dialog.requests[-1] == "草稿二" or
+                (self.job.dialog.requests[-1]=="我选第2项" and self.job.dialog.requests[0]=="测试分支")):
+            yield 'say "选择了草稿二"\n'
+            return
+        yield 'say "离线测试中"\n'
+        await asyncio.Event().wait()
+
+
+def mechanical_miss(text):
+    """Retry only an unambiguous failure to find an ordinary UI element."""
+    if (not text or len(text)>220 or RISKY.search(text) or
+            re.search(r"密码|付款|密钥|凭据|口令|验证码|授权|隐私|账户|账号|解锁|权限|验证|安装|安全|同名|多个|两个|几处|哪一|哪个|选择|确认|是否|还是|[｜|]",text)):
+        return False
+    missing=re.search(r"没(?:有)?(?:能)?(?:看到|找到|看见)|无法(?:定位|找到|识别)|未(?:能)?(?:找到|看到|定位)|找不到|找不着|看不到|看不见",text)
+    return bool(missing and re.search(r"按钮|图标|搜索框|输入框|入口|菜单|选项卡|控件|工具栏|地址栏|启动键|开机键",text))
+
+
+def split_question(text):
+    pieces=[s.strip() for s in re.split(r"[｜|]",text) if s.strip()]
+    if 1<len(pieces)<=4 and all(len(s)<=45 for s in pieces[1:]):
+        return pieces[0],pieces[1:]
+    return text,[]
+
+
+def spoken_stats(text):
+    # Only measurements, never a device name or arbitrary screen text.
+    values=text.partition("\n")[2] or text
+    return values.replace("\n","，").replace("°C","度").replace("GB","吉字节")
+
+
+async def brief(dialog,topic,fixture=False):
+    """Read-only voice aside. Don't submit a job, edit history or consume a choice."""
+    if topic in {"memory","temp","summary"}:
+        if fixture:
+            return "测试显卡温度 42 度。"
+        status,text=await asyncio.to_thread(gpu.report,topic)
+        return spoken_stats(text) if status=="done" else "暂时读不到显卡状态。"
+    total=len(dialog.plan.steps)
+    progress=("共"+str(total)+"步，已完成"+str(dialog.plan.done)+"步。") if total else ""
+    state={"paused":"任务已暂停。说继续就好。","asked":"我在等你回答。",
+           "done":"任务已结束。" if dialog.live else "预演已结束。",
+           "stopped":"任务已经停止。","unverified":"结果还没有核实。",
+           "error":"遇到错误，任务已暂停。","running":"正在处理。"}
+    return progress+state.get(dialog.status,"还没有任务。")
+
+
+def speak_result(phone,job,msg):
+    # A delayed UI acknowledgement must not speak over the next instruction.
+    # Only phrases that originate in our local task handlers can be read here.
+    if (job and job.id==msg.get("job") and job.task.done() and job.by_call
+            and msg.get("turn")==phone.turn and job.dialog.status=="done" and job.sayback
+            and not phone.speaking and not phone.muted.is_set() and not phone.closed.is_set()):
+        phrase,job.sayback=job.sayback,""
+        phone.say(msg["serial"],phrase)
+    else:
+        phone.post("read_done",serial=msg["serial"],ok=False)
+
+
+class Job:
+    def __init__(self, msg, dialog, args):
+        self.id, self.live = msg["id"], msg.get("live") is True
+        self.panel, self.demo = args.panel, args.fixture
+        self.point=msg.get("point")
+        self.pin=""
+        self.dialog = dialog
+        self.kill = KillSwitch()
+        self.loop = asyncio.get_running_loop()
+        self.task = self.brain = self.answer = None
+        self.reason = None
+        self.token = ""
+        self.phrase = self.cue = ""
+        self.spoken_reply=None
+        self.turn = 0
+        self.last_say = ""
+        self.action_label = ""
+        self.locator = None
+        self.pilot = None
+        self.bridge = getattr(args,"bridge",None) if self.live and not self.demo else None
+        self.watch = None
+        self.auto_voice = msg.get("autoVoice") is True
+        self.manual_pause = False
+        self.options = []
+        self.local_options = []
+        self.sayback=""
+        self.assist=False
+        self.handoff=None
+        self.handoff_disabled=False
+        self.request = dialog.work.goal or msg.get("text","").strip()
+        self.started_app = msg.get("_ticket")
+        self.opened = ""
+        self.by_call = bool(msg.get("call"))
+        self.spoken = msg.get("spoken") is True
+        self.store = getattr(args, "store", None)
+        self.budget = (40 if dialog.long else 12) if self.live else (12 if dialog.long else 6)
+
+    def progress(self,text,record=False):
+        if not self.reason:
+            send("progress", self.id, text=text, turn=self.turn, limit=self.budget, record=record)
+
+    def cancel_handoff(self):
+        self.handoff_disabled=True
+        if self.handoff:
+            self.handoff.cancel()
+        self.dialog.work.recovery.allow_handoff=False
+
+    def usage(self):
+        send("usage",self.id,**self.dialog.meter.report())
+
+    def save(self):
+        if self.store:
+            try:
+                self.store.write(self.dialog)
+            except Exception:
+                send("warning", self.id, text="未能保存恢复点，当前操作不受影响。")
+
+    def publish(self):
+        send("plan", self.id, **self.dialog.plan.state(), extended=self.dialog.long,
+             goal=self.dialog.work.goal[:300])
+        self.save()
+
+    def inside(self, point):
+        if not self.panel or not win32gui.IsWindow(self.panel):
+            return False
+        x, y = point
+        l, t, r, b = win32gui.GetWindowRect(self.panel)
+        return l <= x < r and t <= y < b
+
+    def abort(self, status, why):
+        if self.reason is not None:
+            return
+        self.reason = (status, why)
+        self.kill.trigger(why)
+        if self.task and not self.task.done():
+            self.task.cancel()
+
+    async def confirm(self, cmd, verdict):
+        fixture=self.demo and cmd is None
+        target = -1 if fixture else win32gui.GetForegroundWindow()
+        if not target or target == self.panel or self.kill.stopped:
+            return False
+        name=decisions.action_name(self.action_label,verdict.reason)
+        if name in {"凭据","签名"}:
+            self.abort("paused","请自行处理密码、验证码或签名，完成后说「我点好了」。")
+            return False
+        point=getattr(cmd,"verb","") in {"click","double"}
+        if point and (not self.locator or not self.locator.verify()):
+            self.abort("paused","当前目标发生变化，已停止这一步。")
+            return False
+        rect=None if fixture else win32gui.GetWindowRect(target)
+        self.phrase="确认"+name
+        self.cue=decisions.cue(name)
+        self.spoken_reply=None
+        self.token = secrets.token_hex(12)
+        self.answer = self.loop.create_future()
+        try:
+            subject="要"+name+"吗？" if name!="这一步" else "这一步可能改变当前内容。"
+            send("confirm",self.id,token=self.token,target=target,phrase=self.phrase,
+                 text=subject+"说「"+self.phrase+"」或「取消」。" if self.by_call else subject+"输入「"+self.phrase+"」或「取消」。")
+            approved=await self.answer
+            if not approved or self.kill.stopped:
+                return False
+            unchanged=fixture or (win32gui.GetForegroundWindow()==target and win32gui.IsWindow(target) and
+                       win32gui.GetWindowRect(target)==rect and (not point or self.locator.verify()))
+            if not unchanged:
+                self.abort("paused","目标已变化，刚才的回答已作废。")
+            return unchanged
+        finally:
+            self.token = ""
+            self.phrase=self.cue=""
+            self.spoken_reply=None
+            self.answer = None
+            send("dismiss", self.id)
+
+    def awaiting(self):
+        return bool(self.token and self.answer and not self.answer.done() and not self.kill.stopped)
+
+    def respond(self,msg,phone):
+        if not (self.awaiting() and msg.get("id")==self.id and msg.get("token")==self.token):
+            return
+        accepted=msg.get("yes") is True and decisions.reply(msg.get("text",""),self.phrase)=="accept"
+        if msg.get("spoken"):
+            accepted=bool(accepted and phone and self.spoken_reply==(phone.id,phone.turn,self.token)
+                    and msg.get("call")==phone.id and msg.get("turn")==phone.turn and
+                    not phone.muted.is_set() and not phone.closed.is_set() and not phone.speaking)
+        self.spoken_reply=None
+        self.answer.set_result(accepted)
+
+    def log(self, line):
+        if self.reason:
+            return
+        if line.startswith("turn "):
+            self.turn += 1
+            self.dialog.turns += 1
+            text = "正在查看屏幕"
+        elif line.startswith("say: "):
+            self.last_say = line[5:].strip('"')
+            send("say", self.id, text=redact(self.last_say)[:1200])
+            return
+        elif line.startswith("dispatch "):
+            raw = line.split(None, 2)[-1]
+            verb, _, arg = raw.partition(" ")
+            if verb in {"say", "done", "ask", "answer", "note"}:
+                return
+            name = {"click":"点击","double":"双击","wait":"等待界面响应","inspect":"查看局部",
+                    "press":"按键","type":"输入文字","scroll":"滚动","drag":"拖动",
+                    "move":"移动鼠标","hold":"按住","release":"释放按键"}.get(verb,"分析下一步")
+            text = name + ("  " + arg[:40] if verb in {"click","double","press","scroll"} else "")
+        elif line.startswith("interrupted:"):
+            text = "检测到手动操作，等待鼠标和键盘空闲"
+        elif "SKIPPED" in line or "DENIED" in line:
+            text = "已拦截操作，正在检查"
+        else:
+            return
+        self.progress(text,line.startswith("dispatch "))
+
+    def focus_target(self,handle=0):
+        if not self.kill.stopped:
+            send("focus",self.id,target=handle)
+
+    def uncover(self):
+        if not self.kill.stopped:
+            send("uncover",self.id)
+
+    async def open_requested_app(self,name,rest):
+        if self.kill.stopped or not self.panel or not win32gui.IsWindow(self.panel):
+            raise asyncio.CancelledError()
+        monitor=None
+        if not self.by_call:
+            monitor=UserInputMonitor(self.kill,on_kill=lambda:self.loop.call_soon_threadsafe(
+                self.abort,"stopped","已通过双击 Esc 停止。")).start()
+        try:
+            if monitor and monitor.error:
+                return "paused","无法启动紧急停止监听，实操已取消。"
+            self.progress("正在定位 "+name,True)
+            ticket=self.started_app
+            if not ticket or ticket.name!=name:
+                ticket=await asyncio.to_thread(launch.begin,name,cancelled=lambda:self.kill.stopped)
+            if self.kill.stopped:
+                raise asyncio.CancelledError()
+            if not ticket:
+                return None
+            hwnd=await launch.verify(ticket,self,self.focus_target)
+            if not hwnd:
+                return "asked","还没看到"+name+"的可用窗口，要再检查一次吗？｜再检查一次｜我先手动操作"
+            self.opened=name
+            self.progress("已核实 "+name+" 在前台",True)
+            if not rest:
+                return "done",name+" 已在前台。"
+            return None
+        except OSError:
+            return "paused","无法启动"+name+"，请检查安装位置。"
+        finally:
+            if monitor:
+                monitor.stop()
+
+    async def work(self):
+        if self.watch:
+            await asyncio.wait_for(self.watch.ready.wait(),5)
+            if self.watch.failure or self.kill.stopped:
+                return "paused",self.watch.failure or "已暂停"
+        if self.demo and self.live:
+            raise RuntimeError("离线测试禁止实操")
+        if self.demo and self.request=="本机播报测试":
+            self.sayback="模拟器已开机。"
+            return "done",self.sayback
+        if self.demo and self.request=="口头决定测试":
+            self.action_label="发送"
+            ok=await self.confirm(None,Verdict("confirm","offline"))
+            return ("done","本次口头回答已匹配。") if ok else ("stopped","已取消。")
+        stats=gpu.intent(self.request,spoken=self.spoken)
+        if stats and not self.demo and self.dialog.work.mode=="new":
+            self.progress("正在本机查看显卡状态")
+            measured=await asyncio.to_thread(gpu.report,stats)
+            if measured[0]=="done":
+                self.sayback=spoken_stats(measured[1])
+            return measured
+        if self.dialog.work.mode=="clarify" and self.dialog.work.local_choice:
+            return "asked",self.dialog.reply
+        if self.demo and self.request=="协作测试" and self.dialog.work.mode!="handled":
+            self.assist=True
+            self.dialog.work.recovery.allow_handoff=True
+            self.dialog.work.recovery.blocked="资料列表"
+            return "asked","还没找到「资料列表」。可以直接点这一步。｜换个办法｜我点好了，继续"
+        self.local_options=launch.ambiguous_apps(self.request)
+        if self.local_options:
+            return "asked","你想打开的是哪个应用？｜"+"｜".join(self.local_options)
+        native=self.dialog.work.action
+        action=launch.app_request(self.request)
+        seq=self.dialog.work.sequence if self.live and not self.demo else None
+        if seq:
+            self.budget=max(self.budget,len(seq.steps)+5)
+            if self.dialog.work.mode=="handled" and not seq.restored and seq.current and not seq.current.action:
+                seq.advance(self)
+            result=await launch_prefix(seq,self)
+            if result:
+                if result[0]=="done":
+                    self.sayback="已完成 "+str(len(seq.steps))+" 步。"
+                return result
+        elif native and self.live and not self.demo:
+            result=await LocalRunner(self).execute(native)
+            if result:
+                if result[0]=="done":
+                    if native.kind in {"emu_close","emu_status"}:
+                        self.sayback=result[1]
+                    elif native.kind=="android":
+                        self.sayback="游戏正在运行。" if native.app else "模拟器已开机。"
+                    elif native.kind=="focus":
+                        self.sayback="模拟器已切到前台。"
+                    elif native.kind=="browser":
+                        self.sayback="浏览器已打开。"
+                    elif native.name=="文件资源管理器":
+                        self.sayback="文件夹已打开。"
+                    if "后台" in result[1]:
+                        self.sayback+="窗口在后台。"
+                return result
+        elif action and self.live and not self.demo:
+            launch_result=await self.open_requested_app(*action)
+            if launch_result:
+                return launch_result
+        cfg = Config(provider="deepseek:deepseek-flash", decider="local", stt_language="zh",
+                     dry_run=not self.live)
+        if self.demo:
+            provider = backend = Demo(self)
+            display = DisplayGeometry(1, 0, 0, 800, 450, 1)
+            if self.point:
+                self.pin="标记点（500，500）"
+        else:
+            if not self.panel or not win32gui.IsWindow(self.panel):
+                raise RuntimeError("悬浮窗已关闭")
+            if self.live and not await launch.wait_for_target(self.panel,self.kill,self.focus_target):
+                return "paused","没能把焦点切回应用，已暂停。你可以说「打开记事本」或点一下要操作的窗口后说「继续」。"
+            provider = get_provider(cfg.provider, cfg)
+            self.local_only=not bool(credential())
+            display = pick_display()
+            front = win32gui.GetForegroundWindow()
+            revised=self.dialog.work.revise_window
+            if revised and revised!=(front,local_pilot.browser_at(front)):
+                return "paused","刚才搜索的浏览器窗口已经切换。请在目标窗口说出完整搜索词。"
+            if front and front!=self.panel:
+                try:
+                    l,t,r,b = win32gui.GetWindowRect(front)
+                    display=display_at((l+r)/2,(t+b)/2) or display
+                except Exception:
+                    pass
+            backend = Screen(make_backend(),self.panel)
+            if self.point:
+                x,y,hwnd=self.point
+                display=display_at(x,y)
+                if not display or self.inside((x,y)) or not hwnd or win32gui.WindowFromPoint((x,y))!=hwnd:
+                    return "paused","标记位置被遮挡或窗口已变化。请重新指位置。"
+                u=round((x-display.x)*1000/display.width_pt)
+                v=round((y-display.y)*1000/display.height_pt)
+                self.pin=f"用户手动标记点（{u}，{v}），全图千分坐标。用来理解“这里”或“这个”，不是操作授权。须看图核实。"
+            if self.live:
+                self.locator = Locator(backend,self)
+                flow=self.dialog.work
+                if seq:
+                    pause=seq.prepare(self)
+                    if pause:
+                        return pause
+                    self.pilot=LocalPilot(self,seq.current.text)
+                elif flow.mode=="new" or flow.mode=="choice" and not self.dialog.restored:
+                    self.pilot=LocalPilot(self,native.tail if native and self.opened else self.request)
+        provider = Planner(provider,self)
+        clock, ring = SessionClock(), FrameRing(cfg.ring_size)
+        decider = get_decider(cfg.decider, cfg)
+        executor = PanelExecutor(self, GuardedInput(self) if self.live else make_input_backend(False),
+                            clock, self.kill, live=self.live)
+        gate = SafetyGate(decider, threshold=cfg.risk_threshold, timeout_s=cfg.risk_timeout_s,
+                          mode=cfg.risk_check, confirm=self.confirm, live=self.live,
+                          confirmations=True, fast_path=cfg.risk_fast_path)
+        tasks = TaskStore()
+        monitor = capture = None
+        try:
+            self.brain = PanelBrain(self, provider=provider, decider=decider, ring=ring, executor=executor,
+                gate=gate, clock=clock, tasks=tasks, killswitch=self.kill, printer=self.log,
+                cursor=None if self.demo else cursor_position,
+                config=BrainConfig(max_turns=self.budget, draw=False,
+                    max_seconds=600 if self.dialog.long else 180, max_tokens=cfg.max_tokens, language="zh",
+                    dry_run=not self.live, show_events=False, coordinate_space=cfg.coordinate_space))
+            def stop(why):
+                self.kill.trigger(why)
+                self.loop.call_soon_threadsafe(self.abort, "stopped", why)
+
+            if not self.demo:
+                notify = watch_user_input(self.brain, executor, self.loop)
+                def on_input(kind, keycode, at):
+                    if kind=="mouse_down" and self.inside(win32gui.GetCursorPos()):
+                        # In-panel controls such as Mute have their own semantics.
+                        # Foreground checks still forbid posting into the panel.
+                        return
+                    if self.answer is not None:
+                        if kind == "mouse_move":
+                            return
+                        if kind != "key_down" or win32gui.GetForegroundWindow() != self.panel:
+                            stop("确认期间目标已改变，操作已停止。")
+                        return
+                    notify(kind, keycode, at)
+                monitor = UserInputMonitor(self.kill, on_user_input=on_input if self.live else None,
+                    on_kill=lambda: stop("已通过双击 Esc 停止。")).start()
+                if monitor.error and self.live:
+                    raise RuntimeError("无法启动紧急停止监听，实操已取消。")
+                self.brain.user_idle = monitor.idle_for
+            capture = Capturer(backend, display, clock, ring, fps=cfg.fps, max_edge=PROFILES[self.dialog.meter.profile],
+                jpeg_quality=cfg.jpeg_quality, on_capture_lost=lambda: stop("屏幕捕获中断，已停止。")).start()
+            prompt = self.dialog.prompt()
+            if self.opened and native and native.tail:
+                prompt+="\n已经在本机核实 "+self.opened+" 正在运行。不要重复启动。只按当前屏幕做接下来的要求："+native.tail
+            elif self.opened:
+                prompt+="\n已在本机核实 "+self.opened+" 在前台。不要重复打开，观察屏幕后继续剩余要求。"
+            self.brain.note_task_id = tasks.add(self.dialog.requests[0][:100], activate=True).id
+            result = await self.brain.run(prompt)
+            if result.status=="done" and seq and not seq.current:
+                self.sayback="已完成 "+str(len(seq.steps))+" 步。"
+            detail = str(result.summary or "")
+            if result.error:
+                detail += " " + str(result.error)
+            if result.status in {"max_turns","stuck","timeout"}:
+                reason = {"max_turns":"已到本次轮数上限","stuck":"操作重复，进度没有变化","timeout":"已到本次时间上限"}[result.status]
+                return "asked", reason+"，接下来怎么做？｜重新检查当前屏幕并继续｜我先手动操作"
+            return result.status, redact(detail.strip())[:1400]
+        finally:
+            executor.release_all()
+            if capture:
+                capture.stop()
+            if monitor:
+                monitor.stop()
+            tasks.close()
+            self.dialog.remember(self.brain)
+            if self.locator:
+                await self.locator.native.close()
+
+    async def finish(self):
+        try:
+            status, text = await self.task
+        except asyncio.CancelledError:
+            status, text = "stopped", "已停止"
+        except Exception as exc:
+            status, text = "error", redact(str(exc))[:400] or type(exc).__name__
+        if self.watch and not self.watch.heard.is_set():
+            self.watch.cancel.set()
+        if self.reason:
+            status, text = self.reason
+        elif self.manual_pause and status in {"stopped","killed","cancelled"}:
+            status,text="paused","已暂停，正在等待你的修改。"
+        if self.watch and self.watch.heard.is_set() and not (self.reason and self.reason[0]=="stopped"):
+            status,text="paused",("已按语音暂停，音频未上传。" if self.watch.local_only else "已按语音暂停，等你补充要求。")
+        if status == "error":
+            if "401" in text or "authentication" in text.lower():
+                text="DeepSeek 密钥未通过验证。请检查 API 配置。"
+            elif "402" in text:
+                text="DeepSeek 账户余额不足，已暂停请求。"
+            elif "429" in text:
+                text="DeepSeek 暂时限流，请稍后再试。"
+        self.assist=self.assist and status=="asked"
+        self.dialog.complete(status, text or self.last_say)
+        self.publish()
+        options = []
+        if status == "asked":
+            text,options=split_question(text)
+        self.options=options
+        watching=False
+        if self.assist and not self.handoff_disabled:
+            r=self.dialog.work.recovery
+            r.delivered+=1
+            if self.demo:
+                watching=True
+            elif self.live and r.point and r.foreground and not r.manual_target:
+                self.handoff=Handoff(self,send)
+                watching=await self.handoff.start()
+        send("end", self.id, status=status, text=text, options=options,assist=self.assist,watching=watching,
+             sayback=bool(status=="done" and self.sayback and self.by_call),
+             interrupted=bool(self.watch and self.watch.heard.is_set() and not self.watch.local_only))
+
+
+def prepare_native_libraries():
+    # On Windows, loading NumPy's native runtime for the first time in a pool
+    # thread can block while the pipe reader waits for the next UI message.
+    # Import ahead of the reader. This opens no audio stream and takes no image.
+    try:
+        from voicegate import model
+        model()
+    except Exception:
+        # The audio path refuses to run without a working detector. Text
+        # tasks and native Windows OCR remain available independently.
+        pass
+    try:
+        import sounddevice
+    except Exception:
+        pass
+    try:
+        import rapidocr_onnxruntime
+    except Exception:
+        pass
+    try:
+        speech_libraries()
+    except Exception:
+        pass
+    try:
+        import win32com.client
+        duplex.recognizer_libraries()
+    except Exception:
+        pass
+
+
+async def serve(args):
+    args.store = None
+    saved = None
+    if not args.fixture:
+        ensure_dpi_aware()
+        DATA.mkdir(parents=True,exist_ok=True)
+        args.store = Checkpoint(DATA / "previous.dpapi")
+        try:
+            saved = args.store.read()
+        except Exception:
+            send("warning", text="上次记录无法读取，可以新建任务。")
+    else:
+        # Fixture routes have no dependency on the user's installed software.
+        launch.ambiguous_apps=lambda text: ([launch.MUMU,"UU加速器","UU远程"]
+                if launch.AMBIGUOUS.search(text) and "打开" in text else [])
+    queue = asyncio.Queue()
+    loop = asyncio.get_running_loop()
+
+    dialog, job, finished = Conversation(), None, None
+    voice = stop_voice = voice_id = voice_stream = None
+    probe = None
+    point=None
+    phone = None
+    phone_live = False
+
+    def on_phone(line,stage,turn,fields):
+        if line is not phone:
+            return
+        pending=bool(job and job.awaiting())
+        if (stage in {"escape","error","start","reconnecting"} and job and job.task and not job.task.done()
+                and not (stage=="start" and pending)):
+            job.abort("stopped" if stage=="escape" else "paused",
+                      "已紧急停止" if stage=="escape" else "听到说话，已暂停。" if stage=="start" else "通话中断，已暂停。")
+        if stage=="start":
+            line.pending=None
+            if job:
+                job.spoken_reply=None
+        if stage in ("escape","error","reconnecting") and job:
+            job.cancel_handoff()
+        if stage=="lead":
+            # A stable, complete launch clause may start a harmless Windows app
+            # while the user continues. Never speculate edits or generic commands.
+            if (not phone_live or args.fixture or turn!=line.turn or not line.speaking or
+                    line.muted.is_set() or line.closed.is_set() or not win32gui.IsWindow(args.panel)
+                    or fields["name"] not in launch.EARLY|launch.REFOCUS_ONLY or dialog.status in {"asked","limit"}
+                    or (job and not job.task.done())):
+                return
+            try:
+                line.pending=launch.begin(fields["name"],existing_only=fields["name"] in launch.REFOCUS_ONLY,
+                    cancelled=lambda:line.closed.is_set() or line.muted.is_set() or turn!=line.turn)
+            except OSError:
+                line.pending=None
+            if not line.pending:
+                return
+            line.lead_turn=turn
+            if line.pending.existing:
+                fields["target"]=line.pending.existing
+        if stage=="final":
+            if turn!=line.turn or line.closed.is_set() or line.muted.is_set():
+                return
+            options=split_question(dialog.reply)[1] if dialog.status=="asked" else ()
+            utterance=speech_names(fields["text"])
+            if pending:
+                intent=decisions.reply(utterance,job.phrase)
+                if intent!="other":
+                    if intent=="accept":
+                        job.spoken_reply=(line.id,turn,job.token)
+                    send("call",line.id,stage=stage,turn=turn,action="choice_"+intent,
+                         text=utterance,token=job.token,question="")
+                    return
+            fields=interpret(utterance,options=options,
+                             answering=dialog.status=="asked",pinned=point is not None,
+                             assisting=bool(dialog.status=="asked" and ((job and job.assist) or technical(dialog.reply))))
+            if dialog.status in {"paused","asked","limit","running"} and fields["action"]=="submit":
+                topic=gpu.intent(utterance,spoken=True)
+                if topic:
+                    fields=dict(action="brief",text=topic,question="")
+        send("call",line.id,stage=stage,turn=turn,**fields)
+
+    def reader():
+        try:
+            for line in sys.stdin:
+                msg = json.loads(line.lstrip("\ufeff"))
+                # Also signal the executor from the pipe thread: it can still be
+                # posting a long unicode batch while the asyncio loop is busy.
+                current = job
+                if current and (msg["op"] in {"quit","clear","mic"} or
+                        (msg["op"] in ("pause","stop") and current.id==msg.get("id")) or
+                        (msg["op"]=="run" and not msg.get("handback")) or
+                        (msg["op"]=="call_end" and phone and msg.get("call")==phone.id)):
+                    current.handoff_disabled=True
+                if msg["op"] in {"call_end","quit"} and phone and (msg["op"]=="quit" or msg.get("call")==phone.id):
+                    phone.shutdown()
+                    if current:
+                        current.kill.trigger("call ended")
+                if current and msg["op"] in {"mic","pause","stop","quit","clear","run"}:
+                    if msg["op"] not in {"pause","stop"} or current.id == msg.get("id"):
+                        current.manual_pause=msg["op"] in {"mic","pause"}
+                        current.kill.trigger("user interruption")
+                loop.call_soon_threadsafe(queue.put_nowait, msg)
+                if msg["op"] == "quit":
+                    return
+        finally:
+            if job:
+                job.kill.trigger("panel disconnected")
+            loop.call_soon_threadsafe(queue.put_nowait, {"op":"quit"})
+
+    prepare_native_libraries()
+    if not args.fixture:
+        def warm_speech():
+            try:
+                prepare_recognizer()
+            except Exception:
+                pass
+        threading.Thread(target=warm_speech,daemon=True,name="local-asr").start()
+    threading.Thread(target=reader, daemon=True).start()
+    send("ready", saved=bool(saved), configured=bool(args.fixture or credential()))
+    if not args.fixture:
+        args.bridge=Bridge()
+        args.bridge.warm()
+    try:
+        while True:
+            msg = await queue.get()
+            op = msg["op"]
+            if probe and op in {"mic_check","cancel_check","mic","reply","run","stop","clear","quit","restore","call_start"}:
+                probe.cancel()
+                await asyncio.gather(probe,return_exceptions=True)
+                probe=None
+            if op=="mic_check":
+                if (phone and not phone.closed.is_set()) or (job and not job.task.done()) or (voice and not voice.done()):
+                    send("mic_check",msg["id"],stage="busy",text="麦克风正在使用，请稍后重试。")
+                else:
+                    probe=asyncio.create_task(check_mic(send,msg["id"],args.fixture))
+                continue
+            if op=="cancel_check":
+                continue
+            if op=="call_start":
+                if phone:
+                    await phone.close()
+                if voice:
+                    voice.cancel()
+                    await asyncio.gather(voice,return_exceptions=True)
+                    voice=voice_stream=None
+                phone_live=msg.get("live") is True
+                if args.fixture and msg.get("testAudio"):
+                    from fixture_audio import FixtureAudio
+                    phone=FixtureAudio(msg["call"],on_phone,lambda:job,fixture=True)
+                else:
+                    phone=Phone(msg["call"],on_phone,lambda:job,fixture=args.fixture)
+                phone.task=asyncio.create_task(phone.serve())
+                continue
+            if op.startswith("call_"):
+                if not phone or phone.id!=msg.get("call"):
+                    continue
+                if op=="call_end":
+                    if job:
+                        job.cancel_handoff()
+                    if job and not job.task.done():
+                        job.abort("stopped","通话已结束，任务已停止。")
+                    await phone.close()
+                    phone=None
+                elif op=="call_mute":
+                    phone.mute(msg.get("muted") is True)
+                    send("call",phone.id,stage="mute",turn=phone.turn,muted=phone.muted.is_set())
+                    if phone.ready and not phone.muted.is_set():
+                        send("call",phone.id,stage="ready",turn=phone.turn)
+                elif op=="call_discard":
+                    phone.reset_audio()
+                elif op=="call_say":
+                    if (job and job.awaiting() and msg.get("token")==job.token and
+                            msg.get("turn")==phone.turn):
+                        phone.say(msg["serial"],job.cue)
+                    elif msg.get("turn")!=phone.turn or (job and not job.task.done()):
+                        phone.post("read_done",serial=msg["serial"],ok=False)
+                    else:
+                        question,choices=split_question(dialog.reply) if dialog.status=="asked" else ("",[])
+                        if job and job.assist and dialog.status=="asked":
+                            cue="我还没找到。你可以说换个办法，或者点好后告诉我。"
+                        else:
+                            cue=duplex.cue(question,choices)
+                        phone.say(msg["serial"],cue)
+                elif op=="call_result":
+                    speak_result(phone,job,msg)
+                elif op=="call_brief":
+                    def valid():
+                        return (msg.get("turn")==phone.turn and not phone.speaking and
+                                not phone.closed.is_set() and not phone.muted.is_set() and
+                                (not job or job.task.done()))
+                    reply=await brief(dialog,msg.get("topic"),args.fixture) if valid() else ""
+                    if reply and valid():
+                        phone.post("brief",serial=msg["serial"],text=reply)
+                        phone.say(msg["serial"],reply)
+                    else:
+                        phone.post("read_done",serial=msg["serial"],ok=False)
+                elif op=="call_silence":
+                    phone.cancel_prompt()
+                elif op=="call_mode":
+                    phone_live=msg.get("live") is True
+                elif op=="call_sample" and args.fixture:
+                    phone.fixture_say(msg["text"],msg.get("partial"))
+                elif op=="call_audio" and args.fixture and hasattr(phone,"samples_queued"):
+                    phone.samples_queued.put_nowait(msg["name"])
+                continue
+            if op=="fixture_handback" and args.fixture:
+                if job and job.id==msg.get("id") and job.assist and dialog.status=="asked":
+                    send("handback",job.id,nonce="offline")
+                continue
+            if op=="assist_pause":
+                if job and job.id==msg.get("id") and job.assist:
+                    job.cancel_handoff()
+                continue
+            if op=="run" and msg.get("handback"):
+                if not (job and msg.get("previous")==job.id and job.assist and not job.handoff_disabled
+                        and dialog.status=="asked" and not msg.get("fresh") and not msg.get("spoken")
+                        and not (phone and (phone.speaking or phone.closed.is_set() or phone.turn!=msg.get("turn")))
+                        and ((args.fixture and msg["handback"]=="offline") or
+                        (job.live and msg.get("live") is True and job.handoff and job.handoff.grant(msg["handback"])))):
+                    send("end",msg["id"],status="paused",text="当前窗口已改变。说「我点好了」可以继续。",options=[])
+                    continue
+                msg["text"]="我点好了，继续"
+                msg["_handback"]=True
+            if op=="run" and msg.get("call") and (not phone or phone.closed.is_set() or
+                    phone.id!=msg["call"] or (msg.get("spoken") and
+                    (phone.turn!=msg.get("turn") or phone.muted.is_set() or phone.speaking))):
+                send("end",msg["id"],status="paused",text="已放弃过期语音。",options=[])
+                continue
+            if op=="point":
+                point=None
+                try:
+                    if args.fixture:
+                        point=(400,225,1)
+                    else:
+                        pos=win32gui.GetCursorPos()
+                        hwnd=win32gui.WindowFromPoint(pos)
+                        l,t,r,b=win32gui.GetWindowRect(args.panel)
+                        if hwnd and not (l<=pos[0]<r and t<=pos[1]<b):
+                            point=(*pos,hwnd)
+                except Exception:
+                    point=None
+                send("point",msg["id"],ok=point is not None)
+                continue
+            if op=="unpoint":
+                point=None
+                continue
+            if op=="test_voice" and args.fixture and voice_stream:
+                if isinstance(voice_stream,Steering):
+                    voice_stream.replay_fixture(msg.get("text","请改成蓝色"))
+                else:
+                    voice_stream.replay_fixture()
+                continue
+            if op=="mic_end":
+                if msg.get("voice")==voice_id and stop_voice:
+                    stop_voice.set()
+                continue
+            if op=="reply" and not (job and job.id==msg.get("id") and job.task.done()
+                    and job.auto_voice and dialog.status=="asked"):
+                send("voice",msg["voice"],stage="error",text="语音回答已过期，请重新输入。")
+                continue
+            if op=="mic_cancel" and msg.get("voice")!=voice_id:
+                continue
+            if op=="stop" and job and msg.get("id")!=job.id:
+                continue
+            if voice and op in {"mic","reply","mic_cancel","quit","clear","run","stop"}:
+                if voice_stream:
+                    voice_stream.cancel.set()
+                voice.cancel()
+                await asyncio.gather(voice,return_exceptions=True)
+                voice=voice_stream=None
+            if op in {"mic","reply"}:
+                if job:
+                    job.cancel_handoff()
+                if job and not job.task.done():
+                    job.abort("paused","已暂停，等你补充要求。")
+                voice_id=msg["voice"]
+                if op=="reply" or msg.get("autoVoice") is True:
+                    voice_stream=Steering(job or SimpleNamespace(id=msg["id"]),send,args.fixture,
+                        mode="reply" if op=="reply" else "push", uid=voice_id,
+                        options=job.options if job and dialog.status=="asked" else (),
+                        answering=dialog.status=="asked",pinned=point is not None,
+                        follow=op=="reply" or msg.get("handsfree") is True)
+                    stop_voice=voice_stream.stop
+                    voice=asyncio.create_task(voice_stream.run())
+                else:
+                    stop_voice=asyncio.Event()
+                    voice=asyncio.create_task(dictate(send,voice_id,stop_voice,args.fixture))
+                if job and op=="mic":
+                    await finished
+                    job=None
+                continue
+            if op == "restore" and not job and saved:
+                dialog = Conversation.from_snapshot(saved)
+                send("restored", msg["id"], recent=dialog.recent, goal=dialog.work.goal or dialog.requests[0],
+                     status=dialog.status, wasLive=dialog.live, extended=dialog.long,
+                     usage=dialog.meter.report(), **dialog.plan.state())
+                saved = None
+                continue
+            if op == "answer":
+                if job:
+                    job.respond(msg,phone)
+                continue
+            if op not in {"run","stop","pause","clear","quit"}:
+                continue
+            if op=="run" and TOKEN_IN_TASK.search(str(msg.get("text",""))):
+                if job and job.task and not job.task.done():
+                    job.abort("paused","检测到疑似密钥，已暂停。")
+                    await finished
+                send("end",msg["id"],status="stopped",text="未发送疑似密钥，请在设置中填写。")
+                continue
+            if op=="stop" and not job and dialog.status=="asked":
+                dialog.complete("stopped","")
+                continue
+            if op in {"stop","pause"} and (not job or msg["id"] != job.id):
+                continue
+            if op=="run" and not msg.get("fresh") and dialog.status=="asked" and dialog.requests:
+                options=split_question(dialog.reply)[1]
+                previous=dialog.requests[-1]
+                if options and options==launch.ambiguous_apps(previous):
+                    msg["text"]=launch.resolve_choice(msg.get("text",""),options,previous)
+            if job:
+                job.cancel_handoff()
+                if not job.task.done():
+                    job.abort("paused" if op == "pause" else "stopped",
+                              "已暂停，可修改要求。" if op == "pause" else "已停止。")
+                await finished
+                if op=="stop" and dialog.status in {"asked","paused"}:
+                    dialog.complete("stopped","")
+                    job.save()
+                job = None
+            if op == "quit":
+                break
+            if op == "clear" or msg.get("fresh"):
+                dialog = Conversation()
+                saved = None
+                if args.store:
+                    try:
+                        args.store.clear()
+                    except OSError:
+                        send("warning", text="本次上下文已清空，但本地旧记录未能删除。")
+            if op != "run":
+                if op=="clear":
+                    point=None
+                continue
+            if msg.get("call") and msg.get("spoken") and phone and phone.lead_turn==msg.get("turn"):
+                msg["_ticket"]=phone.pending
+                phone.pending=None
+            if msg.get("text"):
+                msg["text"]=speech_names(msg["text"]) if msg.get("spoken") else msg["text"]
+            msg["point"] = point if msg.get("pin") else None
+            point=None
+            dialog.submit(msg)
+            if not dialog.requests:
+                send("end", msg["id"], status="error", text="请先输入任务。")
+                continue
+            job = Job(msg, dialog, args)
+            send("started", job.id)
+            job.publish()
+            job.usage()
+            if msg.get("handsfree") is True:
+                if job.auto_voice and msg.get("pauseOnly") is not True:
+                    job.watch = Steering(job,send,args.fixture)
+                else:
+                    job.watch = Listen(job,send,args.fixture,local_only=msg.get("pauseOnly") is True)
+                voice_stream=job.watch
+                stop_voice,voice_id=job.watch.stop,job.watch.uid
+                voice=asyncio.create_task(job.watch.run())
+            job.task = asyncio.create_task(job.work())
+            finished = asyncio.create_task(job.finish())
+    finally:
+        if job:
+            job.cancel_handoff()
+        if phone:
+            await phone.close()
+        if probe:
+            probe.cancel()
+            await asyncio.gather(probe,return_exceptions=True)
+        if voice:
+            voice.cancel()
+            await asyncio.gather(voice,return_exceptions=True)
+        if job and not job.task.done():
+            job.abort("stopped", "窗口已关闭")
+            await finished
+        if getattr(args,"bridge",None):
+            await args.bridge.shutdown()
+        await aclose_all()
+
+
+if __name__ == "__main__":
+    parser = argparse.ArgumentParser()
+    parser.add_argument("--fixture", action="store_true")
+    parser.add_argument("--panel", type=int, default=0)
+    asyncio.run(serve(parser.parse_args()))

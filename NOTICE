@@ -1,0 +1,20 @@
+CueTern (声燕)
+Copyright 2026 CueTern contributors
+
+CueTern is independently maintained. Its original Windows interface,
+speech orchestration, state management, local integrations, tests and
+packaging are licensed under Apache License 2.0 unless noted otherwise.
+
+This product includes an unmodified Freefall Python runtime.
+Copyright (c) 2026 Freefall contributors. MIT.
+See licenses/Freefall-LICENSE.
+
+This product includes unmodified Windows controller files from
+NVIDIA-Labs Open Computer Agent (NOCA).
+Copyright (c) 2026 NVIDIA CORPORATION & AFFILIATES. All rights reserved.
+See licenses/NVIDIA-NOCA-LICENSE, licenses/NVIDIA-NOCA-NOTICE and
+licenses/NVIDIA-NOCA-THIRD_PARTY_NOTICES.md.
+
+Models and runtime packages are fetched separately during installation.
+They retain their respective terms. See THIRD_PARTY_NOTICES.md.
+No upstream project, model author or vendor endorses this product.

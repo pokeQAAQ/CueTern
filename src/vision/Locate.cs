@@ -1,0 +1,166 @@
+// Private, read-only per-session helper.  No file or network access.
+using System;
+using System.Collections.Generic;
+using System.Text;
+using System.Web.Script.Serialization;
+using System.Windows;
+using System.Windows.Automation;
+using System.Runtime.InteropServices;
+using System.Runtime.InteropServices.WindowsRuntime;
+using Windows.Globalization;
+using Windows.Graphics.Imaging;
+using Windows.Media.Ocr;
+using Dict=System.Collections.Generic.Dictionary<string,object>;
+
+class Locate {
+    [DllImport("user32.dll")] static extern bool SetProcessDpiAwarenessContext(IntPtr value);
+    [DllImport("user32.dll")] static extern IntPtr GetForegroundWindow();
+    static readonly JavaScriptSerializer json=new JavaScriptSerializer{MaxJsonLength=4194304};
+    static readonly Dictionary<string,OcrEngine> engines=new Dictionary<string,OcrEngine>();
+    static bool InBrowserToolbar(AutomationElement node,IntPtr h){
+        if(h==IntPtr.Zero || GetForegroundWindow()!=h)return false;
+        var root=AutomationElement.FromHandle(h);
+        if(root.Current.ClassName!="Chrome_WidgetWin_1" || node.Current.ProcessId!=root.Current.ProcessId)return false;
+        bool toolbar=false;
+        for(int i=0;i<22 && node!=null;i++){
+            if(Automation.Compare(node,root))return toolbar;
+            var type=node.Current.ControlType;
+            if(type==ControlType.Document)return false;
+            if(type==ControlType.ToolBar)toolbar=true;
+            node=TreeWalker.ControlViewWalker.GetParent(node);
+        }
+        return false;
+    }
+    static List<object> Probe(int x,int y,bool focus){
+        var items=new List<object>();
+        var node=focus?AutomationElement.FocusedElement:AutomationElement.FromPoint(new Point(x,y));
+        for(int n=0;n<4 && node!=null;n++){
+            var el=node.Current;
+            if(el.IsOffscreen)break;
+            var type=el.ControlType.ProgrammaticName.Replace("ControlType.","");
+            if(type=="Window" || type=="Pane" || type=="Document")break;
+            var rect=el.BoundingRectangle;
+            if(!rect.IsEmpty && rect.Width>=3 && rect.Height>=3 && rect.Width<2000 && rect.Height<1200){
+                var secure=el.IsPassword;
+                var label=secure?"":el.Name??"";
+                if(label.Length>96)label="";
+                bool toolbar=focus && !secure && (type=="Edit" || type=="ComboBox") && InBrowserToolbar(node,GetForegroundWindow());
+                items.Add(new{role=type,name=label,aid=secure?"":el.AutomationId,enabled=el.IsEnabled,secure=secure,toolbar=toolbar,pid=el.ProcessId,
+                              x=rect.X,y=rect.Y,w=rect.Width,h=rect.Height});
+                if(focus || secure)break;
+            }
+            node=TreeWalker.ControlViewWalker.GetParent(node);
+        }
+        return items;
+    }
+    // Look up matching controls in the intended foreground window only.
+    // Never request ValuePattern, private text or other applications' trees.
+    static List<object> Find(Dict r){
+        var result=new List<object>();
+        var h=new IntPtr(Convert.ToInt64(r["hwnd"]));
+        if(h==IntPtr.Zero || h!=GetForegroundWindow())return result;
+        var root=AutomationElement.FromHandle(h);
+        var rules=new List<Condition>();
+        if((bool)r["edit"]){
+            rules.Add(new PropertyCondition(AutomationElement.ControlTypeProperty,ControlType.Edit));
+            rules.Add(new PropertyCondition(AutomationElement.ControlTypeProperty,ControlType.ComboBox));
+        }else{
+            foreach(object label in (System.Collections.IEnumerable)r["names"]){
+                string s=Convert.ToString(label);
+                if(s.Length>=1 && s.Length<=60 && rules.Count<5)
+                    rules.Add(new PropertyCondition(AutomationElement.NameProperty,s,PropertyConditionFlags.IgnoreCase));
+            }
+        }
+        if(rules.Count==0 || root==null)return result;
+        var byName=rules.Count==1?rules[0]:(Condition)new OrCondition(rules.ToArray());
+        var nodes=root.FindAll(TreeScope.Descendants,new AndCondition(byName,
+            new PropertyCondition(AutomationElement.IsOffscreenProperty,false),
+            new PropertyCondition(AutomationElement.IsPasswordProperty,false)));
+        if(h!=GetForegroundWindow())return result;
+        foreach(AutomationElement n in nodes){
+            if(result.Count>=48)break;
+            try{
+                var e=n.Current;
+                if(e.IsPassword || e.IsOffscreen)continue;
+                var rect=e.BoundingRectangle;
+                if(rect.IsEmpty || rect.Width<4 || rect.Height<4 || rect.Width>3600 || rect.Height>180)continue;
+                var name=e.Name??"";
+                var aid=e.AutomationId??"";
+                result.Add(new{role=e.ControlType.ProgrammaticName.Replace("ControlType.",""),
+                    name=name.Length<=96?name:"",aid=aid.Length<=96?aid:"",secure=false,
+                    enabled=e.IsEnabled,x=rect.X,y=rect.Y,w=rect.Width,h=rect.Height});
+            }catch(ElementNotAvailableException){}
+        }
+        return result;
+    }
+    // Only report equality for a browser query we have just typed. Never return
+    // field text, and decline protected fields, different windows and addresses.
+    static List<object> SameQuery(Dict r){
+        var h=new IntPtr(Convert.ToInt64(r["hwnd"]));
+        var result=new List<object>();
+        string query=(string)r["query"];
+        if(h==IntPtr.Zero || h!=GetForegroundWindow() || query.Length<1 || query.Length>90)return result;
+        var node=AutomationElement.FocusedElement;
+        if(node==null)return result;
+        var e=node.Current;
+        if(!e.IsEnabled || e.IsOffscreen || e.IsPassword || !e.HasKeyboardFocus ||
+             (e.ControlType!=ControlType.Edit && e.ControlType!=ControlType.ComboBox))return result;
+        if(!InBrowserToolbar(node,h))return result;
+        string desc=(e.Name+" "+e.AutomationId).Replace(" ","").ToLowerInvariant();
+        if(!(desc.Contains("地址栏") || desc.Contains("地址和搜索") || desc.Contains("输入网址") ||
+            desc.Contains("addressandsearch") || desc.Contains("addressbar") || desc.Contains("omnibox")))return result;
+        object pattern;
+        if(node.TryGetCurrentPattern(ValuePattern.Pattern,out pattern)){
+            string val=((ValuePattern)pattern).Current.Value.Trim();
+            if(val.StartsWith("?"))val=val.Substring(1).TrimStart();
+            if(h==GetForegroundWindow() && val==query)result.Add(true);
+        }
+        return result;
+    }
+    static List<object> Read(Dict req){
+        var lines=new List<object>();
+        var lang=(string)req["lang"];
+        if(!engines.ContainsKey(lang))engines[lang]=OcrEngine.TryCreateFromLanguage(new Language(lang));
+        var engine=engines[lang];
+        if(engine==null)return lines;
+        int w=Convert.ToInt32(req["w"]),h=Convert.ToInt32(req["h"]);
+        byte[] bytes=Convert.FromBase64String((string)req["raw"]);
+        if(w<=0 || h<=0 || w>1200 || h>850 || bytes.Length!=w*h*4)return lines;
+        using(var image=SoftwareBitmap.CreateCopyFromBuffer(bytes.AsBuffer(),BitmapPixelFormat.Bgra8,w,h,BitmapAlphaMode.Ignore)){
+            var result=engine.RecognizeAsync(image).AsTask().GetAwaiter().GetResult();
+            // WinRT returns deskewed word boxes. Map each line's endpoints
+            // clockwise about the image center, keeping the unrotated gaps
+            // for word grouping. A full window and a crop can differ here.
+            double angle=(result.TextAngle??0.0)*Math.PI/180.0;
+            double cos=Math.Cos(angle),sin=Math.Sin(angle);
+            double cx=w*.5,cy=h*.5;
+            foreach(var line in result.Lines){
+                var words=new List<object>();
+                foreach(var word in line.Words){
+                    var r=word.BoundingRect;
+                    double dx=r.X-cx,dy=r.Y+r.Height*.5-cy;
+                    double lx=cx+cos*dx-sin*dy,ly=cy+sin*dx+cos*dy;
+                    words.Add(new{label=word.Text,x=r.X,y=r.Y,w=r.Width,h=r.Height,
+                                  lx=lx,ly=ly,rx=lx+r.Width*cos,ry=ly+r.Width*sin});
+                }
+                lines.Add(words);
+            }
+        }
+        return lines;
+    }
+    [MTAThread] static void Main(){
+        SetProcessDpiAwarenessContext(new IntPtr(-4));
+        Console.InputEncoding=new UTF8Encoding(false);
+        Console.OutputEncoding=new UTF8Encoding(false);
+        string line;
+        while((line=Console.ReadLine())!=null){
+            try{
+                var r=json.Deserialize<Dict>(line);
+                string op=(string)r["op"];
+                object response=op=="ocr"?Read(r):op=="find"?Find(r):op=="sameQuery"?SameQuery(r):
+                    Probe((int)r["x"],(int)r["y"],op=="focus");
+                Console.WriteLine(json.Serialize(response));
+            }catch(Exception e){Console.WriteLine(json.Serialize(new{error=e.GetType().Name}));}
+        }
+    }
+}
