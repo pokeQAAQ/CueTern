@@ -45,6 +45,7 @@ import app_windows
 import goal
 import field_proof
 from field_action import FieldAction
+import desktop_trail
 import gpu
 from pace import Momentum,caption
 import desktop_scroll
@@ -296,6 +297,8 @@ class PanelBrain(Brain):
         self.repositioned = False
         self.await_change=None
         self.await_receipt=None
+        self.previous_view=None
+        self.trail=desktop_trail.Trail()
         self.replan=False
         self.lookup_pending=None
         self.used_guides=set()
@@ -583,6 +586,8 @@ class PanelBrain(Brain):
                 self.job.blocker=""
                 strategy=getattr(self.job,"strategy",None)
                 plan=self.job.dialog.plan
+                if self.previous_view and not self._stopping():
+                    await self.trail.changed(self.job,*self.previous_view)
                 if (strategy and strategy.scope=="desktop" and self.await_receipt and not self.job.skips
                         and plan.done+1<len(plan.steps) and self.await_receipt[0]=="control"
                         and goal.navigated(plan.steps[plan.done],self.await_receipt[1])
@@ -594,6 +599,7 @@ class PanelBrain(Brain):
                     self.premature=0
             self.await_change=None
             self.await_receipt=None
+            self.previous_view=None
         if not self.cfg.dry_run and not self._stopping():
             extension=self.momentum.extend(turn,self.clock.now(),self.cfg.max_turns,self.cfg.max_seconds)
             if extension:
@@ -686,6 +692,14 @@ class PanelBrain(Brain):
             what = "「"+label+"」" if label else "目标"
             return assessment, str(exc)+" 要如何处理"+what+"？｜换一个位置查找｜我先手动操作"
         if self._stopping():
+            return assessment,None
+        if self.trail.avoid(hit.label):
+            self.job.progress("刚从这里返回，正在寻找其他入口",True)
+            self.observe_again("该入口正是刚离开的页面，未重复点击。请从其他类别或入口继续查找。")
+            return assessment,None
+        if self.trail.breadcrumb(hit,y,frame.height):
+            self.job.progress("已打开此项，正在核对页面内容",True)
+            self.observe_again("上一步已进入此项。页头同名文字不是已验证的按钮，先读正文核对结果，不要重进。")
             return assessment,None
         self.misses=0
         cmd.args.update(x=x,y=y)
@@ -849,6 +863,16 @@ class PanelBrain(Brain):
             self.await_change=max(frame.t,self._last_dispatch_t or 0)
             self.await_receipt=(("control",self.job.last_target) if
                                 self.job.action_label and cmd.verb in {"click","double"} else None)
+            strategy=getattr(self.job,"strategy",None)
+            if (strategy and strategy.scope=="desktop" and self.job.locator and not self.cfg.dry_run
+                    and self.await_receipt and self.await_receipt[0]=="control"):
+                name=self.await_receipt[1]
+                self.previous_view=(self.job.locator.last_window,name,frame if desktop_trail.returning(name) else None)
+            elif (strategy and strategy.scope=="desktop" and cmd.verb=="press" and self.job.locator
+                    and not self.cfg.dry_run and set(cmd.args.get("keys",()))=={"alt","left"}):
+                self.previous_view=(win32gui.GetForegroundWindow(),"返回",frame)
+            else:
+                self.previous_view=None
         if (cmd.verb == "note" and not self._stopping() and
                 not (self.job.skips and cmd.args["text"].startswith("完成"))):
             if self.job.dialog.plan.update(cmd.args["text"]):
@@ -1142,6 +1166,8 @@ class Job:
                 text="正在向上滚动" if arg.split() and arg.split()[-1].startswith("-") else "正在向下滚动"
             else:
                 text=name+("  "+arg[:32] if verb=="press" else "")
+        elif line.startswith("model call failed") and "trying this turn once more" in line:
+            text = "模型响应中断，正在重新查看当前画面"
         elif line.startswith("interrupted:"):
             text = "检测到手动操作，等待鼠标和键盘空闲"
         elif "SKIPPED" in line or "DENIED" in line:

@@ -29,7 +29,11 @@ class Synthetic:
         self.calls.append(messages)
         if not self.scripts:
             raise AssertionError("An unexpected model request was attempted")
-        yield self.scripts.pop(0)
+        reply=self.scripts.pop(0)
+        if isinstance(reply,TimeoutError):
+            yield "press tab\n"
+            raise reply
+        yield reply
 
 
 class Pipeline(unittest.IsolatedAsyncioTestCase):
@@ -401,6 +405,35 @@ class Pipeline(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(self.dry.posted,[])
         self.assertEqual(self.provider.calls,[])
 
+    async def test_wrong_reentry_after_back_is_discarded_before_dispatch(self):
+        self.provider.outline=json.dumps(dict(scope="desktop",topic="",aim="read",constraints=[],
+            steps=["查看项目记录","核实编号"]),ensure_ascii=False)
+        self.provider.scripts=[
+            'note "目标｜返回首页"\nclick 204 184\n',
+            'note "目标｜历史统计"\nclick 204 184\n',
+            'note "目标｜工作记录"\nclick 204 673\n',
+            'note "完成｜1｜已看到记录"\nnote "完成｜2｜编号为 P6-27"\ndone "编号为 P6-27。"\n']
+        def clicks():
+            return [event for event in self.dry.posted if event.kind=="mouse_down"]
+        def button(name,y):
+            return dict(field(150,y,name=name,role="Button",aid="button"),w=200)
+        async def ui(req):
+            if req["op"]=="ocr":
+                return [[dict(label="工作台 / 历史统计")]]
+            self.fields=([button("历史统计",110),button("工作记录",455)] if clicks() else
+                         [button("返回首页",110)])
+            return await self.ui(req)
+        def grab(*args):
+            return Image.new("RGB",(1200,700),["#114488","#BBDDEE","#44AA11"][min(2,len(clicks()))])
+        with (patch.object(locator.Native,"ask",side_effect=ui),
+              patch.object(w,"make_backend",return_value=NS(name="synthetic",grab=grab))):
+            j=await self.run_job("在当前窗口找到周一的项目记录，告诉我编号")
+        self.assertEqual(j.dialog.status,"done",self.records[-8:])
+        self.assertEqual(len(clicks()),2)
+        self.assertIn("历史统计",self.provider.calls[1][-1].content)
+        self.assertIn("刚从这里返回",str(self.records))
+        self.assertEqual(j.skips,0)
+
     async def test_game_landing_screen_with_login_in_context(self):
         self.fields=[]
         self.provider.scripts=['note "目标｜请点击游戏界面"\nclick 500 890\n',
@@ -418,6 +451,24 @@ class Pipeline(unittest.IsolatedAsyncioTestCase):
             j=await self.run_job("进入游戏，停在登录页，不要付款")
         self.assertEqual(j.dialog.status,"partial",self.records[-5:])
         self.assertEqual(self.dry.posted,[])
+
+    async def test_planning_deadline_discards_partial_batch_and_keeps_prior_click(self):
+        self.fields=[dict(field(150,110,role="Button",name="查看详情",aid="details"),w=200)]
+        self.provider.scripts=['note "目标｜查看详情"\nclick 204 184\n',TimeoutError(),'done "已查看。"\n']
+        j=await self.run_job("查看详情，不要购买也不要付款")
+        self.assertEqual(j.dialog.status,"done",self.records[-6:])
+        self.assertEqual(len(self.provider.calls),3)
+        self.assertEqual(sum(e.kind=="mouse_down" for e in self.dry.posted),1)
+        self.assertFalse(any(e.kind=="key_down" for e in self.dry.posted))
+        self.assertTrue(any("模型响应中断" in v["text"] for k,v in self.records if k=="progress"))
+
+    async def test_planning_deadline_retries_at_most_once(self):
+        self.provider.scripts=[TimeoutError(),TimeoutError(),'done "已完成。"\n']
+        j=await self.run_job("查看详情，不要购买也不要付款")
+        self.assertEqual(j.dialog.status,"error",self.records[-6:])
+        self.assertEqual(len(self.provider.calls),2)
+        self.assertEqual(self.dry.posted,[])
+        self.assertIn("超时",j.fault)
 
     async def test_navigation_not_blocked_by_earlier_safety_word(self):
         self.fields=[dict(field(150,110,role="Button",name="查看详情",aid="details"),w=200)]

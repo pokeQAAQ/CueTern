@@ -141,6 +141,9 @@ class Planner:
         if self.coordinate_space != "norm1000":
             prefix = messages[0].content + prefix.replace("按全图左上0 0至右下1000 1000","使用原图像素")
         context=compact_context(messages[-1].content)
+        trail=getattr(getattr(self.job,"brain",None),"trail",None)
+        if trail and (hint:=trail.hint()):
+            context+="\n"+hint
         strategy=getattr(self.job,"strategy",None)
         if strategy:
             steps=self.job.dialog.plan
@@ -176,8 +179,15 @@ class Planner:
                 # local receipt. Do not replay the same steps on the next turn.
                 local.flow.sequence=None
                 self.job.save()
-        batch = await self.query([Message("system",prefix),
-            Message("user",context)], images, min(max_tokens, 420))
+        try:
+            batch = await self.query([Message("system",prefix),
+                Message("user",context)], images, min(max_tokens, 420))
+        except TimeoutError as exc:
+            # The outer asyncio deadline can expire before the HTTP timer.
+            # Route both through the same one-shot, pre-dispatch retry in
+            # Brain.run. The partial buffer is discarded and the screen refreshed.
+            from httpx import ReadTimeout
+            raise ReadTimeout("Desktop planning request timed out") from exc
         # If the planner changed its mind, do not click before asking.
         commands = batch.splitlines()
         ask = [s for s in commands if s.strip().startswith("say ") and re.search("[?？｜|]|请确认|请选择|不确定",s)]

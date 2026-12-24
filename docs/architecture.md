@@ -49,6 +49,10 @@ For public comparisons, the browser keeps the original result identities and a s
 
 The desktop path uses process identity, visible controls and a fresh focus check. A supported text action can bind the current object, an ordinary writable editor and a button. Before a final action, it checks the editor a second time. If interrupted, it obtains a new binding in the same session. An issued action can only be observed on continuation. A restored task never receives the old editing capability.
 
+After a verified back navigation, the desktop worker checks the previous heading locally against the next proposed entry. A short-lived hint can name a matching control on the current page. It never sends the old crop to the provider. The check expires after 30 seconds, a different window or a new task. It excludes entries the user explicitly requested.
+
+Desktop planning buffers each reply. A local deadline and an HTTP read timeout share the engine's single retry before dispatch. It discards the partial reply, reports the interruption and reads the current view again. Actions from earlier turns stay in the history. A second timeout ends that attempt with a specific reason.
+
 ## Action boundaries
 
 The web route extracts a query and the requested follow-up steps from a fresh user instruction. It starts a temporary Edge or Chrome process using inherited Windows pipes and a dedicated browser context. The worker opens its own blank target, checks the context identifier and runs fixed readers in an isolated JavaScript world. User strings reach these functions through serialized arguments. Browser controls never evaluate code returned by a model. The worker rejects non-web URLs and disables downloads in its context.
