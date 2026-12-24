@@ -11,8 +11,8 @@ MODULES={
     "core":"worker service dialog flow",
     "voice":"duplex phone live_asr speech voicegate steer proofread microphone speaker",
     "vision":"locator cooperate",
-    "agent":"economy intents pilot decisions native_tasks sequence",
-    "integrations":"mumu launch gpu guides noca_bridge noca_host",
+    "agent":"economy intents pilot decisions native_tasks sequence web_intent web_tasks mine_solver search_entry",
+    "integrations":"mumu launch gpu guides noca_bridge noca_host web_session web_pages mine_web",
 }
 
 

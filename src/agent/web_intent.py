@@ -1,0 +1,231 @@
+"""Split a user's public web search from the actions *after* the search.
+
+Never accept an OCR label, model reply, site suggestion, or saved plan as a
+new query. Only send the extracted search phrase to the search engine.
+"""
+from dataclasses import dataclass
+import re
+import unicodedata
+
+
+@dataclass(frozen=True)
+class Step:
+    kind:str
+    value:str=""
+
+    def label(self):
+        return {
+            "search":"核实「"+self.value+"」的搜索结果",
+            "open":"打开第 "+self.value+" 条结果",
+            "official":"查找并打开官网",
+            "link":"打开页面链接「"+self.value+"」",
+            "find":"在页内定位「"+self.value+"」",
+            "site":"在站内搜索「"+self.value+"」",
+            "scroll":"滚动到指定位置",
+            "title":"读取页面标题",
+            "list":"读取搜索结果",
+            "board":"打开单机扫雷并核对棋盘",
+            "play":"开始扫雷" if self.value=="first" else "完成一局扫雷",
+            "win":"游玩并核实胜利",
+            "plan":"继续处理后续要求",
+        }[self.kind][:65]
+
+
+@dataclass(frozen=True)
+class Route:
+    steps:tuple
+    browser:str=""
+
+
+_PRIVATE=re.compile(r"密码|口令|验证码|密钥|身份证|银行卡|私钥|账[号户]|帐号|手机号|令牌|邮件|登录|剪贴板|"
+                    r"我(?:的|刚才)|刚才|当前|本地|客户端|通讯录|此电脑|桌面|文件夹|路径|内网|从图中|"
+                    r"api.?key|passw|secret|token|localhost|sk[-_]|[0-9]{8,}|[a-z0-9_-]{32,}|@|://",re.I)
+_NEGATIVE=re.compile(r"不要|用不着|不用|别(?:动|打|点|开|搜|玩|再|去|进|操作)|先别|不想|不许|不准|禁止|"
+                     r"不能|不需要|不玩|不打开|取消|如果|假如|否则|是否|看看能不能|能否|可不可以|"
+                     r"确认之后|等我|为什么|怎么就|怎么没|叫你|让他|[?？]|(?:行|可以|好)吗$")
+_UNSAFE=re.compile(r"提交订单|付[费款]|转账|支付|购买|下单|充值|下载|安装|下注|赌博|博彩|注册|授权|上传|发送|分享|删除|清空|关闭|卸载|发布|报名|代签|同意|订阅|抽卡|排行榜|对战|联网对局|多人|竞赛|比赛")
+_WEB=re.compile(r"^(?:(?:在|到|进入|上|用|去|打开|启动|开启|使用|调出|开一下|切换到|开个)\s*)?"
+                r"(?:微软的?)?(?P<browser>edge|谷歌(?:浏览器)?|chrome|浏览器|网页|必应|bing)\s*(?:浏览器)?"
+                r"(?:里面|里|内|上|中)?\s*(?:,|、|。)?\s*(?:然后|再|并且|并|接着|之后)?\s*",re.I)
+_SEARCH=re.compile(r"^(?:(?:去|帮我|给我|先|直接|在网上|上网|网上|联网|在网页上|请)\s*)*"
+                   r"(搜索一下|搜一下|搜一搜|搜索(?!框|栏|输入框)|搜下|搜(?!索)|查找一下|查一下|查一查|找一下|找到|查找|找)\s*[:：]?\s*")
+_SPLIT=re.compile(r"\s*(?:[,。;、]\s*|然后再?|接下来|接着再?|之后再?|最后再?|并且|"
+                  r"(?:再|并)(?=帮|给|点击|点开|打开|进入|从|选|找|查|搜|游玩|开始|玩|获取|获得|看|向|往|滑|翻|滚|告诉|总结|比较|分析|阅读|读|按|回车|在)|"
+                  r"(?<=\s)(?=打开|进入|开始|点开|点击|选择|找到|玩一|在网页)|"
+                  r"(?=打开第|点开第|点击第|进入第))\s*")
+_NUM={"一":"1","二":"2","两":"2","三":"3","四":"4","五":"5","六":"6","七":"7","八":"8","九":"9","十":"10"}
+_PREFIX=r"^(?:(?:麻烦|麻烦你|帮我|给我|你|请|直接|自己|现在|先|嗯|好的|我想要|我想|我要|就|你来|替我)\s*[,、]?\s*)+"
+_OPEN=r"(?:打开|点开|点击|进入|访问|选中|选|选择|找|挑)(?:一下|其中|搜索结果里|搜索结果中|结果里|结果中|里面的|其中的|其中一个)?"
+_MINE=r"(?:经典|在线|网页版|网页|单机版|单机|初级|一个|个|可以玩的|能玩的|免费的)*(?:扫雷|minesweeper)(?:小游戏|游戏|网页版|在线版|单机版|初级|网页|网站|页面|在线|的游戏)*"
+_PLAY=r"(?:你|自己|来|直接|帮我|给我|由你|让你|自动|去|进去|进入|开始|继续|试着|并|然后|再|接着|开局|玩|玩儿|试玩|游玩|游戏|一局|一把|一下|起来|这个|它|扫雷|进行|操作|挑战|打到|打赢|通关|只开局|开局就好|尽量|争取|直到|玩到|为止|要求|要|取得|获得|赢|取胜|胜利|获胜|拿下|赢得|赢下|并且|必须|把|给|吧|了|啊|哦|完成|次|一次)+"
+
+
+def _compact(s):
+    return re.sub(r"\s+","",s)
+
+
+def safe_phrase(s):
+    return bool(re.fullmatch(r"[\w\u3400-\u9fff ()+.#~\-]{1,90}",s) and not (_PRIVATE.search(s)
+                or _UNSAFE.search(s) or re.search(r"^\.|^\s|^[-+]+$|\.{2}|^(?:它|那个|刚才|上面|页面|这个|那里|我的|本机)",s)))
+
+
+def _clean(s):
+    return re.sub(_PREFIX,"",s.strip(" ,。;、")).strip()
+
+
+def _mine_route(phrase,explicit,*,follow=False):
+    text=_compact(phrase).lower().strip("。!")
+    text=re.sub(r"[,、;。]","",text)
+    if follow and re.fullmatch(r"(?:接着|继续|开始|再来|再玩|你来|自己|帮我|玩|重开|再开|请|玩到|直到|赢|胜利|获胜|为止|一局|一把|扫雷|吧|游戏|游玩|并|并且|开局|取得|获得|打到|争取|尽量|赢得|自动|给我)+",text):
+        if not re.search("玩|开始|再来|再开|重开|赢|获胜|胜利|开局",text):
+            return None
+        restart=bool(re.search("再来|重开|再开|再玩",text))
+        return ((Step("board"),) if restart else ())+(_play_step(text),)
+    if not explicit:
+        start=re.match(r"^(?:去|帮我|给我|来|自己)*(?:打开|进入|启动|来一局|玩一局|玩一下|玩|开始玩|玩个|玩一把|开始|打个|来个)",text)
+        if not start:
+            return None
+        text=text[start.end():]
+    match=re.match(r"^"+_MINE,text)
+    if not match:
+        return None
+    tail=text[match.end():]
+    if explicit and not tail:
+        return None
+    if ("第" in tail or "官网" in tail) or re.search(r"教程|攻略|规则|怎么玩|学习|无猜|中级|高级|自定义|攻略|下载|教学|视频",text):
+        return None
+    open_one=re.match(r"^(?:并且|并|然后|之后|再|接着|就|先|自己|你|帮我|给我|来|任意|随便)*"
+                      r"(?:点开|进入|选择|选|找|挑|打开|点击|点)(?:一个|其中一个|一款|个|任意一个|一局|这个|可以玩的|能玩的|能玩|免费|的|你喜欢的|网站|网页|游戏|链接|结果|页面|版本|并且|并|然后|再|接着)*",tail)
+    if open_one:
+        tail=tail[open_one.end():]
+    play=bool(re.search(r"玩|开局|开始|取得胜利|获胜|胜利|赢|通关",tail) or
+              not explicit and re.search(r"玩|来一局|开始|来个",start[0]))
+    if tail and not re.fullmatch(_PLAY,tail):
+        return None
+    if explicit and not (open_one or play):
+        return None
+    steps=([Step("search","扫雷")] if explicit else [])+[Step("board")]
+    if play:
+        steps.append(_play_step(tail))
+    return tuple(steps)
+
+
+def _play_step(text):
+    if re.search("赢|胜利|获胜|取胜|通关",text):
+        return Step("win")
+    return Step("play","first" if re.search(r"只开局|开局就好|^开局$",text) else "")
+
+
+def _action(part):
+    s=_compact(_clean(part)).removesuffix("吧")
+    if re.fullmatch(_OPEN+r"(?:它的?|该(?:网站|产品)的?)?(?:官方网站|官方网页|官网|官方主页|官方文档)",s):
+        return Step("official")
+    m=re.fullmatch(r"(?:(?:从|在)?(?:搜索)?结果(?:里|中)?(?:的)?)?"+_OPEN+
+                   r"(?:搜索)?(?:结果)?(?:的)?(?:第)?(10|[1-9一二两三四五六七八九十])(?:个|条|项|家|个非广告)?"
+                   r"(?:搜索)?(?:结果|网页|网站|链接|页面|非广告结果)?",s)
+    if m:
+        return Step("open",_NUM.get(m[1],m[1]))
+    if re.fullmatch(_OPEN+r"(?:一个|任意一个|最上面的|最上面|首条|首个|第一个)(?:网页|页面|结果|链接)?",s):
+        return Step("open","1")
+    if re.fullmatch(r"(?:告诉我|读一下|读出|说出|查看|看看|获取|念一下|念出|读取)?(?:这个|该)?(?:网页|页面|网站|它)?(?:的)?标题(?:是什么)?",s):
+        return Step("title")
+    if re.fullmatch(r"(?:告诉我|看看|列出|查看|读出|读一下|给出)(?:前[一二三123](?:条|个)?)?(?:搜索)?结果(?:标题)?",s):
+        n=re.search(r"[一二三123]",s)
+        return Step("list",_NUM.get(n[0],n[0]) if n else "3")
+    m=re.fullmatch(r"(?:(?:在|用)?(?:这个|该)?(?:网站|站内|搜索框|页面上|网站上|里面|这个网站|站点)(?:中|里|内|的搜索框)?)?"
+                   r"(?:搜索一下|搜索|搜一下|搜)(?:关键词|关键字)?\s*(.+)",_clean(part))
+    if m and safe_phrase(m[1].strip("「」“” ")):
+        return Step("site",m[1].strip("「」“” "))
+    m=re.fullmatch(r"(?:在(?:这个|该)?(?:页面|网页|页|文档)(?:中|里|内)?|页内)?"
+                   r"(?:定位到|定位|查找一下|查找|找一下|找到|搜索)(?:关键词|关键字|文字)?\s*(.+)",_clean(part))
+    if m and safe_phrase(m[1].strip("「」“” ")):
+        return Step("find",m[1].strip("「」“” "))
+    m=re.fullmatch(r"(?:点击|点开|打开|进入)(?:页面上的?|网页上的?|名为)?[「“](.+)[」”](?:链接|页面)?",_clean(part))
+    if m and safe_phrase(m[1]):
+        return Step("link",m[1])
+    if re.fullmatch(r"(?:(?:向|往)?下(?:翻|滑动?|滚动?|拉)(?:一点|一页|一屏|一下)?|翻到下一页|下翻一页)",s):
+        return Step("scroll","down")
+    if re.fullmatch(r"(?:(?:向|往)?上(?:翻|滑动?|滚动?|拉)(?:一点|一页|一屏|一下)?|上翻一页)",s):
+        return Step("scroll","up")
+    if re.fullmatch(r"(?:往下|向下|往上|向上)?(?:滚动?|滑动?|翻|拉|回|跳|去)到(?:网页|页面)?(?:最)?(底|顶)(?:部|端|下方|上方)?",s):
+        return Step("scroll","end" if "底" in s else "start")
+    return None
+
+
+def parse(text,*,follow="",simple=False,prior_query=""):
+    if not 1<=len(text)<=300 or any(c in text for c in '\r\n\t|\\'):
+        return None
+    raw=unicodedata.normalize("NFKC",text).strip(" !。")
+    if (_NEGATIVE.search(raw) or _PRIVATE.search(raw) or _UNSAFE.search(raw)
+            or re.search(r"^(?:请问|如何|怎么|教我|有没有)|(?:吗|嘛)$",raw)):
+        return None
+    # A quoted phrase is data, never an executable clause.
+    pairs=re.compile(r"「[^」]*」|“[^”]*”|‘[^’]*’|\"[^\"]*\"")
+    if (any(_SPLIT.search(m[0]) for m in pairs.finditer(raw)) or
+            any(c in pairs.sub("",raw) for c in "「」“”‘’\"")):
+        return None
+    raw=_clean(raw)
+    engine=""
+    web=_WEB.match(raw)
+    if web:
+        name=web["browser"].lower()
+        engine="Chrome" if name in ("chrome","谷歌","谷歌浏览器") else "Edge" if name=="edge" else ""
+        raw=_clean(raw[web.end():])
+    search=_SEARCH.match(raw)
+    query=raw[search.end():] if search else raw
+    if follow=="search" and not web and not search:
+        if re.fullmatch(_MINE,_compact(prior_query),re.I):
+            # The query came from the same user's verified, live result tab.
+            # Never infer a request to play from the page title or snippets.
+            next_steps=_mine_route("扫雷"+raw,True)
+            if next_steps and next_steps[-1].kind in {"play","win"}:
+                return Route(next_steps[1:])
+        if re.fullmatch(r"第(?:10|[1-9一二三四五六七八九十])(?:条|个|项)(?:结果)?(?:吧)?",_compact(raw)):
+            query="打开"+raw
+    if follow=="board" and not search and not web:
+        follow_steps=_mine_route(raw,False,follow=True)
+        if follow_steps:
+            return Route(follow_steps)
+    special=_mine_route(query,bool(search))
+    if special:
+        return Route(special,engine)
+    if search and not web and search[1] in ("找","找到","找一下","查找","查找一下"):
+        return None  # Could refer to an on-screen button or file.
+    combined=re.match(r"^(?:并且|并)(?:打开|进入|访问)([^,。;、]{1,55}?(?:官方网站|官网|官方文档))(?=[,。;、]|然后|再|并|$)",query)
+    if combined and search:
+        query=combined[1]+",打开官网,"+query[combined.end():]
+    parts=[_clean(s) for s in _SPLIT.split(query) if s.strip(" ,。;、")]
+    if not parts or len(parts)>8:
+        return None
+    steps=[]
+    if search:
+        term=parts.pop(0).strip(" 「」“”‘’\"")
+        if not safe_phrase(term) or re.search("并|接着|然后|帮我|打开|告诉我|点开|搜索结果|总结|分析|网页中|在里面|第[一二三]条",term):
+            return None
+        if not parts and not simple:
+            return None
+        steps.append(Step("search",term))
+    elif not follow or web:
+        return None
+    for ix,part in enumerate(parts):
+        if search and ix==0 and _compact(part) in ("按回车","回车","回车搜索","按下回车","提交搜索"):
+            continue
+        step=_action(part)
+        if not step:
+            if not search:
+                return None
+            steps.append(Step("plan","，".join(parts[ix:])))
+            break
+        if step.kind in ("open","official","list") and not (
+                (steps and steps[-1].kind=="search") or (not steps and follow=="search")):
+            return None
+        if step.kind=="site" and steps and steps[-1].kind=="search":
+            return None
+        steps.append(step)
+    if not steps:
+        return None
+    if steps[0].kind=="search" and any(s.kind=="official" for s in steps):
+        phrase=steps[0].value
+        if "官网" not in phrase and "官方" not in phrase:
+            steps[0]=Step("search",phrase+" 官网")
+    return Route(tuple(steps),engine)

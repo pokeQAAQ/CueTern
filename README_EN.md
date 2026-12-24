@@ -20,6 +20,8 @@ Start a call once. Speak a task, interrupt it, change your mind, or answer a que
 
 * Local speech detection, live captions, a bounded second recognition pass, and echo cancellation. New speech can interrupt an ongoing action. Muting or ending a call invalidates pending audio results.
 * Explicit local sequences for known Windows apps, common browser commands and accessible controls. A verified window is required before acting. Uncertain targets can be disambiguated by voice.
+* Multi-step web navigation in a dedicated Edge or Chrome window. Try **搜索 Python 文档，打开第一条，在站内搜索 pathlib，然后告诉我标题**. Supported searches contact Bing and the destination site and can run without a model call. Closing CueTern closes this private window.
+* **搜索扫雷，打开一个自己玩到赢** searches and opens a supported solo beginner board at [Nifkit](https://nifkit.com/zh/minesweeper/). CueTern reads visible clues and checks the result after every reveal. A request to win allows up to five rounds. Some positions require guessing.
 * Local Windows UI Automation, NVIDIA NOCA semantic controls, OCR and target verification. Repeated clicks and short alternating loops are detected.
 * Optional [DeepSeek](https://api-docs.deepseek.com/) visual planning through the `deepseek-flash` alias. Model aliases can change. Detailed usage is available in settings.
 * Optional integrations with installed MuMu Player devices and supported NVIDIA GPUs. No game, emulator or commercial service credential is included.

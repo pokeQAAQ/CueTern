@@ -161,6 +161,7 @@ class LocalPilot:
         self.hit=None
         self.step=0
         self.field=None
+        self.relocations=0
 
     def delivered(self):
         self.accepted=True
@@ -314,6 +315,11 @@ class LocalPilot:
             items=await self.job.locator.native.ask(dict(op="point",x=hit.x,y=hit.y))
             second=native_match(items,pos,label)
             if not second or second.role!=hit.role or math.dist(pos,(second.x,second.y))>8:
+                if self.check() and self.relocations<2:
+                    self.relocations+=1
+                    self.hit=None
+                    self.job.progress("控件正在移动，重新定位")
+                    return 'wait 220\n'
                 self.abort("paused","这个位置的控件刚刚变了，已暂停。")
         xy=Mapping.for_frame(frame).to_shot(*pos)
         if xy is None or not self.check():
@@ -363,14 +369,14 @@ class LocalPilot:
             self.issued="press"
             self.step=1
             return 'press ctrl+k\n'
-        if not await self.address():
+        if not await self.settled(self.address):
             self.abort("paused","没有找到浏览器的地址栏，已停止输入。")
         if self.step==1:
             self.issued="type"
             self.step=2
             return 'type '+quote(intent.value)+'\n'
         # Check only an exact query in the focused non-secret address field.
-        if not await self.search_matches():
+        if not await self.settled(self.search_matches):
             self.abort("paused","地址栏里的内容与搜索词不一致，未提交搜索。")
         self.issued="press"
         self.step=3
@@ -379,3 +385,15 @@ class LocalPilot:
     async def search_matches(self):
         return (self.check() and await self.job.locator.native.ask(
                 dict(op="sameQuery",hwnd=self.hwnd,query=self.intent.value))==[True] and self.check())
+
+    async def settled(self,probe):
+        # Accessibility updates can arrive just after the screenshot. Poll
+        # the field itself, never repeat Ctrl+K, the text, or the Return.
+        for delay in (0,.06,.14):
+            if delay:
+                await asyncio.sleep(delay)
+            if not self.check():
+                return False
+            if await probe():
+                return True
+        return False

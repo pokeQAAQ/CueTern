@@ -171,6 +171,45 @@ class Pipeline(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(sum(e.kind=="key_down" and e.key=="return" for e in self.dry.posted),1)
         self.assertEqual(j.dialog.meter.calls,0)
 
+    async def test_partial_model_search_finishes_return_locally(self):
+        self.provider.scripts=['press ctrl+l\ntype "杭州天气"\n','done "已显示结果。"\n']
+        job=await self.run_job("搜索杭州天气，然后看第一页结果")
+        self.assertEqual(job.dialog.status,"done",self.records[-6:])
+        self.assertEqual(sum(e.key=="return" and e.kind=="key_down" for e in self.dry.posted),1)
+        self.assertEqual("".join(e.text for e in self.dry.posted if e.kind=="unicode"),"杭州天气")
+        self.assertEqual(len(self.provider.calls),2)
+
+    async def test_site_search_does_not_duplicate_model_return(self):
+        checks=[]
+        async def ui(req):
+            if req["op"]=="focus":
+                return [dict(field(80,100,name="站内搜索框"),runtime="1.9")]
+            if req["op"]=="sameSearch":
+                checks.append(req)
+                return [True]
+            return []
+        with patch.object(locator.Native,"ask",side_effect=ui):
+            self.provider.scripts=['type "周末活动"\npress return\n','done "已看到结果列表。"\n']
+            job=await self.run_job("在站内搜索框输入周末活动，然后按回车，查看结果列表")
+        self.assertEqual(job.dialog.status,"done",self.records[-6:])
+        self.assertEqual(sum(e.key=="return" and e.kind=="key_down" for e in self.dry.posted),1)
+        self.assertGreaterEqual(len(checks),2)
+        self.assertTrue(all(q["runtime"]=="1.9" and q["query"]=="周末活动" for q in checks))
+
+    async def test_model_return_discarded_if_field_was_edited(self):
+        self.same=False
+        self.provider.scripts=['type "天气"\npress return\n','done "搜索框已变化，未提交。"\n']
+        job=await self.run_job("搜索天气，然后看看结果")
+        self.assertFalse(any(e.key=="return" for e in self.dry.posted))
+        self.assertEqual("".join(e.text for e in self.dry.posted if e.kind=="unicode"),"天气")
+        self.assertEqual(len(self.provider.calls),2)
+        self.assertEqual(job.skips,0)
+
+    async def test_draft_is_not_a_search_request(self):
+        self.provider.scripts=['type "周末活动"\n','done "已填好。"\n']
+        await self.run_job("只在搜索框输入周末活动，不要按回车")
+        self.assertFalse(any(e.key=="return" for e in self.dry.posted))
+
     async def test_local_sequence_without_cloud(self):
         with patch.object(w,"credential",return_value=None):
             job=await self.run_job("新建标签页，然后定位地址栏，最后搜索杭州天气")

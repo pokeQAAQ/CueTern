@@ -23,7 +23,7 @@ WPF overlay
 | `src/voice` | Capture, audio buffering, voice activity, echo cancellation, Chinese/English ASR, spoken corrections |
 | `src/vision` | Windows controls, OCR, coordinate mapping, screen changes, bounded manual handoff |
 | `src/agent` | Intent parser, low-risk multi-step commands, planning, automatic action checks, token accounting |
-| `src/integrations` | Windows applications, MuMu, GPU telemetry and isolated NOCA provider |
+| `src/integrations` | Windows applications, MuMu, GPU telemetry, public web navigation and isolated NOCA provider |
 | `src/ui` | .NET Framework WPF overlay, welcome screen and Windows installer |
 | `third_party` | Pinned upstream runtime sources, verified during packaging |
 | `scripts` | Build pipeline, integrity manifests, isolated runtime provisioning and release checks |
@@ -41,7 +41,15 @@ Only the current phrase is eligible for a secondary recognition pass, up to 24 s
 
 ## Action boundaries
 
-The deterministic sequence parser accepts only a complete sequence of supported actions from the user. It does not evaluate shell commands. Each step advances from an execution receipt. Browser input must target the expected address field. A search validates its text before Enter. After an ambiguous remote response or a late window change, state is rechecked before more input.
+The web route extracts a query and the requested follow-up steps from a fresh user instruction. It starts a temporary Edge or Chrome process using inherited Windows pipes and a dedicated browser context. The worker opens its own blank target, checks the context identifier and runs fixed readers in an isolated JavaScript world. User strings reach these functions through serialized arguments. Browser controls never evaluate code returned by a model. The worker rejects non-web URLs and disables downloads in its context.
+
+The search reader checks the actual Bing query and organic result entries. A selected link must still belong to the expected document. The site-search adapter accepts a unique, same-origin public GET search and sends only the requested query. It never submits hidden form values. The page finder selects visible body text and checks the selection. A verified window can pass a remaining instruction to the visual planner.
+
+Each job keeps a volatile cursor with the current step, browser target and document. An interruption during navigation leaves the destination pending for observation. A fresh page identifier invalidates an earlier target. Progress survives in the encrypted task record, while the cursor expires after five minutes or when the worker exits.
+
+The solo grid adapter supports Nifkit's Chinese beginner page. It reads visible accessibility labels, checks each row and column and uses a fresh unobstructed cell center for the next reveal. The local solver combines number constraints, subset differences and bounded counting. If a guess is needed, it favors the lowest estimated risk. Success requires 71 safe cells and a visible completion message. A win request allows five attempts with a 115-second soft limit. A request for one game ends after one round.
+
+The deterministic desktop sequence parser accepts only a complete sequence of supported actions from the user. It does not evaluate shell commands. Each step advances from an execution receipt. In a model-planned search, the worker can finish a missing Return after a successful text injection. It checks the original instruction, foreground window, focused non-secret field, Windows control identity and the exact text. An eight-second receipt expires on a conflicting action. The native helper returns only a comparison result. Moved controls are located again before a new click.
 
 An explicit browser query can be revised for 75 seconds in the same foreground browser window. Only the current dialogue keeps this short-lived binding. It is never restored from disk. A fresh or interrupted search checks the address field and exact value again before pressing Enter.
 

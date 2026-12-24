@@ -91,7 +91,7 @@ sealed partial class PanelApp {
         else if(speaking)s=Tail(Label("Transcript").Text,10);
         else if(reading)s="可以直接插话";
         else if(inCall && !connected && !muted)s=reconnecting?"正在重连麦克风…":"正在连接…";
-        else if(inCall && !muted && lastVoiceHint.Length>0)s=lastVoiceHint;
+        else if(inCall && !muted && !active && lastVoiceHint.Length>0)s=lastVoiceHint;
         else if(waiting)s=assisting?"我在等这一步":inCall && !muted?"直接说出选择":"输入回答";
         else if(paused)s=inCall && !muted?"已暂停，直接说继续":"已暂停";
         else if(active)s=compactLine.Length>0?compactLine:"正在执行…";
@@ -542,9 +542,10 @@ sealed partial class PanelApp {
                     if((text.StartsWith("无法") || text.Contains("目标") || text.Contains("密码") || text.Contains("画面")))Add(text);
                     if(!speaking && deferred==null && !text.Contains("听到说话"))Receipt(text,true);
                 }else if(status=="partial"){
-                    State("就绪","#75829A");Progress(text);
+                    State("未完成","#946111");Progress(text);
                     if(text!="" && text!=last)Add(text);
-                    HideReceipt();
+                    if(!speaking && deferred==null && text!="")Receipt(text,false);
+                    else HideReceipt();
                 }else if(status=="stopped"){
                     State("已停止","#75829A");Progress(text);
                 }else{

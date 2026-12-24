@@ -1,5 +1,22 @@
 # Validation notes
 
+## Public web acceptance
+
+The offline suite includes intent boundaries, interrupted navigation, changed input, obstructed cells, cancellation and win verification. The additional online check makes real requests to Bing, the selected Python documentation result and [Nifkit](https://nifkit.com/zh/minesweeper/). It disables the cloud planner, desktop capture and Windows input backend. Browser events target the private test window. Use this opt-in check after `scripts/test.ps1`.
+
+```powershell
+$base = (Resolve-Path .\.build).Path
+$name = (Get-Content "$base\validation\verified.txt" -Raw).Trim()
+Push-Location "$base\validation\$name"
+try {
+    .\python\python.exe -E -s -B -X utf8 panel\bench_web.py --online --visible
+} finally {
+    Pop-Location
+}
+```
+
+One Windows Edge run completed the five-step documentation task in 7.11 s. The test interrupted a solo game at 49 open cells, checked for an unchanged board after 0.5 s and finished the same tab in another 3.95 s. It verified the win caption, all 71 safe cells, zero provider calls and cleanup of the temporary profile. These timings describe one machine and one network. The test injects a pause at the job boundary. It does not measure microphone pickup. Search ranking, site layouts, random boards and network conditions can change the outcome. Pass `--skip-docs` to isolate the game and resume check.
+
 ## Recognition
 
 The offline comparison uses 44 development and 44 test recordings from the Mandarin subset of [Google FLEURS](https://huggingface.co/datasets/google/fleurs/tree/70bb2e84b976b7e960aa89f1c648e09c59f894dd/data/cmn_hans_cn), under [CC BY 4.0](https://creativecommons.org/licenses/by/4.0/). These are read sentences, not a microphone test or a representative sample of commands. The same clips were used while developing the recognition rules. Results are descriptive.

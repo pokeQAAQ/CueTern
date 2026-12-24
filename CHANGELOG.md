@@ -1,5 +1,13 @@
 # Changelog
 
+## 0.2.0 · Continuous web tasks
+
+- Separate search terms from follow-up commands, verify ordinary results and open the requested item. Follow links, search a site, find text, scroll and read titles in a dedicated Edge or Chrome window.
+- Resume after a voice interruption by checking the same tab, document and current step. Keep browser session handles out of saved tasks.
+- Add local visible-clue play for one public solo Minesweeper board with explicit result checks, bounded retries and no model call per cell.
+- Check live Windows search fields immediately before typing and submitting. Retry stale control locations from a new observation. Show partial progress briefly in the compact overlay.
+- Add offline regression coverage and an opt-in online web benchmark.
+
 ## 0.1.1 · Hands-free actions and recovery
 
 - Removed CueTern action confirmations, one-time approval phrases and the corresponding pending voice state.

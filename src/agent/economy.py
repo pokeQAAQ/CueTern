@@ -24,7 +24,7 @@ type "内容" (路径用双反斜线，\n换行)
 wait 毫秒
 inspect X Y W H (局部放大)
 note "非敏感事实"
-浏览器定位地址栏用 press ctrl+l。Windows 开始菜单已打开可直接输入应用名。不找搜索框坐标。对焦前不输入。不用终端、运行框或脚本替代操作。"""
+浏览器定位地址栏用 press ctrl+l。Windows 开始菜单已打开可直接输入应用名。不找搜索框坐标。对焦前不输入。搜索要输入用户的关键词并回车，看见结果才算搜到。页面加载时先等，不重复提交。按剩余目标继续，打开页面不等于完成操作。不用终端、运行框或脚本替代操作。"""
 PLAN_RULES = """
 多步任务无清单时先 note "计划｜步骤一｜步骤二｜步骤三" 列出2至8个具体短步骤后开始做。见证据后依次 note "完成｜1｜依据"。变更目标可 note "调整计划｜步骤一｜步骤二"。跨窗口保留必要事实。"""
 
@@ -121,6 +121,12 @@ class Planner:
         if self.job.demo:
             async for packet in self.inner.stream(messages, images=images, max_tokens=max_tokens):
                 yield packet
+            return
+        entry=getattr(self.job,"entry",None)
+        if entry and entry.pending and not self.job.kill.stopped:
+            # A typed search without its Return is incomplete. The normal
+            # gate and executor will both re-check the focused field.
+            yield "press return\n"
             return
         prefix = RULES + (PLAN_RULES if self.job.dialog.long else "")
         if self.coordinate_space != "norm1000":

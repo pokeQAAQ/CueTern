@@ -229,18 +229,25 @@ class AutomaticGate(SafetyGate):
         if v.action=="deny" or not self.live:
             return v
         job=self.job
+        entry=getattr(job,"entry",None)
+        if (cmd.verb in {"type","press"} and entry and entry.permits(cmd)
+                and not self.held_keys() and not self.mouse_held()
+                and (v.action=="allow" or only_score(v)) and not v.force):
+            return replace(v,action="allow",reason="verified search field",confirmed=False)
         if cmd.verb in ("click","double"):
             ok=not job.kill.stopped and click_allowed(job,cmd,v)
         elif v.action=="confirm":
             ok=False
             if not v.force and not job.kill.stopped and cmd.verb=="press" and not self.held_keys():
-                keys=set(cmd.args["keys"])
+                keys={"ctrl" if key=="control" else key for key in cmd.args["keys"]}
                 if keys in ({"alt","f4"},{"ctrl","w"}):
                     text=request(job)
                     tab=bool(re.search(r"选项卡|标签页|网页|页面|ctrl\+?w",key(text)))
                     ok=requested_close(text) and tab==(keys=={"ctrl","w"})
                 elif only_score(v):
-                    ok=keys in ({"esc"},{"escape"},{"tab"},{"alt","left"},{"ctrl","l"},{"ctrl","t"})
+                    ok=keys in ({"esc"},{"escape"},{"tab"},{"alt","left"},{"alt","right"},
+                                {"ctrl","l"},{"ctrl","k"},{"ctrl","t"},{"ctrl","f"},
+                                {"ctrl","tab"},{"ctrl","shift","tab"},{"pageup"},{"pagedown"})
         elif job.skips and cmd.verb in {"press","hold"} and (
                 set(cmd.args.get("keys",()))|{cmd.args.get("key")}) & {"space","return","enter","delete"}:
             ok=False  # No unlabeled shortcut around a skipped control.

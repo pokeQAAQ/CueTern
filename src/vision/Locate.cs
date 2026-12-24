@@ -17,6 +17,27 @@ class Locate {
     [DllImport("user32.dll")] static extern IntPtr GetForegroundWindow();
     static readonly JavaScriptSerializer json=new JavaScriptSerializer{MaxJsonLength=4194304};
     static readonly Dictionary<string,OcrEngine> engines=new Dictionary<string,OcrEngine>();
+    static string RuntimeKey(AutomationElement node){
+        try{return String.Join(".",node.GetRuntimeId());}
+        catch(Exception){return "";}
+    }
+    static bool SearchRole(AutomationElement node){
+        try{
+            var role=AutomationProperty.LookupById(30101); // UIA_AriaRolePropertyId
+            if(role!=null && String.Equals(node.GetCurrentPropertyValue(role) as string,"searchbox",
+                                          StringComparison.OrdinalIgnoreCase))return true;
+            var type=node.Current.LocalizedControlType;
+            return type=="搜索框" || type=="搜索栏" || type=="search box";
+        }catch(Exception){return false;}
+    }
+    static bool BelongsTo(AutomationElement node,IntPtr h){
+        var root=AutomationElement.FromHandle(h);
+        for(int i=0;i<45 && node!=null;i++){
+            if(Automation.Compare(node,root))return true;
+            node=TreeWalker.ControlViewWalker.GetParent(node);
+        }
+        return false;
+    }
     static bool InBrowserToolbar(AutomationElement node,IntPtr h){
         if(h==IntPtr.Zero || GetForegroundWindow()!=h)return false;
         var root=AutomationElement.FromHandle(h);
@@ -46,6 +67,8 @@ class Locate {
                 if(label.Length>96)label="";
                 bool toolbar=focus && !secure && (type=="Edit" || type=="ComboBox") && InBrowserToolbar(node,GetForegroundWindow());
                 items.Add(new{role=type,name=label,aid=secure?"":el.AutomationId,enabled=el.IsEnabled,secure=secure,toolbar=toolbar,pid=el.ProcessId,
+                              runtime=focus && !secure && el.HasKeyboardFocus?RuntimeKey(node):"",
+                              searchRole=focus && !secure && SearchRole(node),
                               x=rect.X,y=rect.Y,w=rect.Width,h=rect.Height});
                 if(focus || secure)break;
             }
@@ -93,7 +116,7 @@ class Locate {
         }
         return result;
     }
-    // Only report equality for a browser query we have just typed. Never return
+    // Only report equality for a search query we have just typed. Never return
     // field text, and decline protected fields, different windows and addresses.
     static List<object> SameQuery(Dict r){
         var h=new IntPtr(Convert.ToInt64(r["hwnd"]));
@@ -105,15 +128,24 @@ class Locate {
         var e=node.Current;
         if(!e.IsEnabled || e.IsOffscreen || e.IsPassword || !e.HasKeyboardFocus ||
              (e.ControlType!=ControlType.Edit && e.ControlType!=ControlType.ComboBox))return result;
-        if(!InBrowserToolbar(node,h))return result;
         string desc=(e.Name+" "+e.AutomationId).Replace(" ","").ToLowerInvariant();
-        if(!(desc.Contains("地址栏") || desc.Contains("地址和搜索") || desc.Contains("输入网址") ||
-            desc.Contains("addressandsearch") || desc.Contains("addressbar") || desc.Contains("omnibox")))return result;
+        bool toolbar=(string)r["op"]=="sameQuery";
+        if(toolbar){
+            if(!InBrowserToolbar(node,h))return result;
+            if(!(desc.Contains("地址栏") || desc.Contains("地址和搜索") || desc.Contains("输入网址") ||
+                desc.Contains("addressandsearch") || desc.Contains("addressbar") || desc.Contains("omnibox")))return result;
+        }else{
+            string expected=(string)r["runtime"];
+            if(String.IsNullOrWhiteSpace(expected) || expected!=RuntimeKey(node) || !BelongsTo(node,h))return result;
+            if(!(desc.Contains("搜索") || desc.Contains("查找") || desc.Contains("search") ||
+                 desc.Contains("findbox") || desc.Contains("findtext") || desc.Contains("findinpage")))return result;
+        }
         object pattern;
         if(node.TryGetCurrentPattern(ValuePattern.Pattern,out pattern)){
             string val=((ValuePattern)pattern).Current.Value.Trim();
-            if(val.StartsWith("?"))val=val.Substring(1).TrimStart();
-            if(h==GetForegroundWindow() && val==query)result.Add(true);
+            if(toolbar && val.StartsWith("?"))val=val.Substring(1).TrimStart();
+            if(h==GetForegroundWindow() && val==query && Automation.Compare(node,AutomationElement.FocusedElement))
+                result.Add(true);
         }
         return result;
     }
@@ -157,7 +189,7 @@ class Locate {
             try{
                 var r=json.Deserialize<Dict>(line);
                 string op=(string)r["op"];
-                object response=op=="ocr"?Read(r):op=="find"?Find(r):op=="sameQuery"?SameQuery(r):
+                object response=op=="ocr"?Read(r):op=="find"?Find(r):op=="sameQuery" || op=="sameSearch"?SameQuery(r):
                     Probe((int)r["x"],(int)r["y"],op=="focus");
                 Console.WriteLine(json.Serialize(response));
             }catch(Exception e){Console.WriteLine(json.Serialize(new{error=e.GetType().Name}));}

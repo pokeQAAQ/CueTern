@@ -45,6 +45,9 @@ import gpu
 import decisions
 import guides
 from native_tasks import LocalRunner
+from web_tasks import WebTasks
+from search_entry import SearchEntry,enter
+from freefall.brain.loop import STOPPED_BEFORE_SEND
 from sequence import launch_prefix
 from pilot import LocalPilot
 import pilot as local_pilot
@@ -67,6 +70,15 @@ class PanelExecutor(Executor):
 
     async def execute(self, cmd, frame):
         pilot=getattr(self.owner,"pilot",None)
+        entry=getattr(self.owner,"entry",None)
+        proof=entry.current if entry and self.live else None
+        if proof:
+            valid=(await entry.same(proof) if enter(cmd) else
+                   cmd.verb=="type" and cmd.args["text"]==proof.query and await entry.focus(proof.query)==proof)
+            if not valid or self.owner.kill.stopped or self.owner.brain._stopping():
+                entry.invalidate()
+                self.owner.brain.observe_again("原输入框或内容已改变，未执行。请先查看新画面，不要重复提交。")
+                return ExecResult(cmd,error=STOPPED_BEFORE_SEND)
         if self.live and pilot and not pilot.disabled and pilot.issued and cmd.verb in {"click","double","press","type"}:
             if not pilot.allow_post(cmd):
                 self.owner.abort("paused","操作前目标发生变化，未继续。")
@@ -105,9 +117,11 @@ class PanelExecutor(Executor):
                 what={"focus":"已聚焦","select":"已选中","invoke":"已按下"}.get(outcome.get("method"),"已操作")
                 self.owner.progress(what+"「"+self.owner.locator.checked[2].label[:18]+"」",True)
                 return ExecResult(cmd,posted_t=self.clock.now(),injected=not outcome.get("already",False))
-            if not self.owner.locator.verify() or self.owner.kill.stopped or self.owner.brain._stopping():
-                self.owner.abort("paused", "点击前画面变化，已暂停。请核对后继续。")
-                raise asyncio.CancelledError()
+            if self.owner.kill.stopped or self.owner.brain._stopping():
+                return ExecResult(cmd,error=STOPPED_BEFORE_SEND)
+            if not self.owner.locator.verify():
+                self.owner.brain.observe_again("画面已更新，旧点击未执行。请在新画面重新定位。")
+                return ExecResult(cmd,error=STOPPED_BEFORE_SEND)
         # An automatic escape belongs only to this one MuMu window. Lock each
         # physical key event to it, then return focus control to the next turn.
         hwnd=getattr(self.owner.brain,"back_window",0)
@@ -123,6 +137,19 @@ class PanelExecutor(Executor):
             finally:
                 self.backend.locked_target=0
             self.owner.brain.feedback.append("已尝试一次返回。看新图核实。若有退出提示就取消，不再按返回或退出应用。")
+        elif proof:
+            self.backend.locked_target=proof.hwnd
+            try:
+                result=await super().execute(cmd,frame)
+            finally:
+                self.backend.locked_target=0
+            if result.error is None and result.injected:
+                entry.delivered(cmd)
+                if enter(cmd):
+                    self.owner.progress("搜索已提交，正在检查结果")
+                    self.owner.brain.feedback.append("已核实搜索框内容并按回车。观察结果页，继续后面的目标，不要再输入同一个词。")
+            else:
+                entry.invalidate()
         else:
             result=await super().execute(cmd, frame)
         if (self.live and pilot and not pilot.disabled and pilot.issued==cmd.verb
@@ -152,6 +179,51 @@ class PanelBrain(Brain):
         self.used_guides=set()
         self.back_window=0
         self.back_tried=False
+        self.redraws=0
+
+    def observe_again(self,reason):
+        if self._stopping() or self.replan:
+            return
+        self.redraws+=1
+        p=self.job.pilot
+        local=bool(p and not p.disabled and p.intent.kind in {"click","double"} and not p.accepted)
+        if local and (self.redraws>2 or not p.check()):
+            self.job.abort("paused","控件位置仍未稳定，未点击。")
+            return
+        if self.redraws>3:
+            self.job.abort(*self.job.partial())
+            return
+        if local:
+            # Re-run the same local lookup on a fresh frame. A moving caption
+            # does not authorize broader model control or a second sent click.
+            p.issued=""
+            p.hit=None
+        elif p:
+            p.disabled=True
+        self.job.progress("画面有变化，正在重新定位")
+        self.feedback.append(reason)
+        self.replan=True
+        self.interrupt("needs_replan")
+
+    async def _finalize(self,cmd,assessed):
+        entry=getattr(self.job,"entry",None)
+        if (entry and self.job.live and not self._stopping() and cmd.verb in
+                {"type","press","click","double","hold","drag"}):
+            if not await entry.prepare(cmd):
+                self.observe_again("上一条搜索已提交或输入内容已变化。未重复输入和提交。请重新看结果。")
+                return Verdict("deny","search changed")
+            if (entry.current and entry.permits(cmd) and assessed.action=="confirm" and
+                    not assessed.force and assessed.reason=="the focused element is unknown"):
+                # The queued assessment ran before the earlier focus/type.
+                # Reassess with the actual focused field in dispatch order.
+                f=entry.current
+                # Map the verified Windows search role into Freefall's AX
+                # schema. An ordinary Edit named "Search notes" cannot qualify.
+                target=dict(role="field" if f.address else "AXSearchField",title=f.name,id=f.aid,
+                            label="Address and search bar" if f.address else "Search")
+                assessed=await self.gate.assess(cmd,self.ring.newest(),"target: "+f.name,
+                    targets=[target],held=self.gate.held_keys(),allow_fast=False)
+        return await super()._finalize(cmd,assessed)
 
     async def consult(self):
         hwnd,label=self.lookup_pending
@@ -213,6 +285,8 @@ class PanelBrain(Brain):
     def _stop_on_refused(self,cmd,why):
         if not self.job.live or self.job.kill.stopped:
             return super()._stop_on_refused(cmd,why)
+        if getattr(self.job,"entry",None):
+            self.job.entry.invalidate()
         self.executor.release_all()
         self.gate.held.clear()
         self._planned_held.clear()
@@ -270,6 +344,7 @@ class PanelBrain(Brain):
             # action. A new prompt or a different label isn't progress.
             if self.ring.changed_after(self.await_change):
                 self.job.dialog.work.recovery.progressed()
+                self.redraws=0
             self.await_change=None
         if turn == 1 and self.job.pin:
             self.pin_hint = self.job.pin
@@ -318,7 +393,7 @@ class PanelBrain(Brain):
             if "密码" in str(exc):
                 self.redirect(skip=True)
             else:
-                self.job.abort("paused",str(exc))
+                self.observe_again("控件位置和画面暂时不一致，旧点击未执行。换入口或在新图中重新定位。")
             return assessment,None
         except Changed as exc:
             self.misses += 1
@@ -628,6 +703,9 @@ class Job:
         self.locator = None
         self.pilot = None
         self.bridge = getattr(args,"bridge",None) if self.live and not self.demo else None
+        self.web=getattr(args,"web",None) if self.live and not self.demo else None
+        self.web_window=0
+        self.web_tail=""
         self.watch = None
         self.auto_voice = msg.get("autoVoice") is True
         self.manual_pause = False
@@ -638,6 +716,7 @@ class Job:
         self.handoff=None
         self.handoff_disabled=False
         self.request = dialog.work.goal or msg.get("text","").strip()
+        self.entry=SearchEntry(self)
         self.started_app = msg.get("_ticket")
         self.opened = ""
         self.by_call = bool(msg.get("call"))
@@ -688,6 +767,10 @@ class Job:
     def partial(self):
         # No progress or task credit for an operation the executor did not run.
         progress=self.dialog.plan.done
+        steps=self.dialog.plan.steps
+        if progress<len(steps):
+            pending=redact(steps[progress])[:32]
+            return "partial",f"已完成 {progress}/{len(steps)} 步，尚未核实「{pending}」。"
         if progress:
             return "partial","已完成 "+str(progress)+" 步。"
         if self.last_target:
@@ -789,8 +872,12 @@ class Job:
         self.local_options=launch.ambiguous_apps(self.request)
         if self.local_options:
             return "asked","你想打开的是哪个应用？｜"+"｜".join(self.local_options)
-        native=self.dialog.work.action
-        action=launch.app_request(self.request)
+        if self.web:
+            result=await self.web.execute(self)
+            if result:
+                return result
+        native=None if self.web_tail else self.dialog.work.action
+        action=None if self.web_tail else launch.app_request(self.request)
         seq=self.dialog.work.sequence if self.live and not self.demo else None
         if seq:
             self.budget=max(self.budget,len(seq.steps)+5)
@@ -838,6 +925,8 @@ class Job:
             self.local_only=not bool(credential())
             display = pick_display()
             front = win32gui.GetForegroundWindow()
+            if self.web_window and front!=self.web_window:
+                return "partial","原页面已离开前台，保留已完成的步骤。"
             revised=self.dialog.work.revise_window
             if revised and revised!=(front,local_pilot.browser_at(front)):
                 return "paused","刚才搜索的浏览器窗口已经切换。请在目标窗口说出完整搜索词。"
@@ -864,7 +953,7 @@ class Job:
                     if pause:
                         return pause
                     self.pilot=LocalPilot(self,seq.current.text)
-                elif flow.mode=="new" or flow.mode=="choice" and not self.dialog.restored:
+                elif not self.web_tail and (flow.mode=="new" or flow.mode=="choice" and not self.dialog.restored):
                     self.pilot=LocalPilot(self,native.tail if native and self.opened else self.request)
         provider = Planner(provider,self)
         clock, ring = SessionClock(), FrameRing(cfg.ring_size)
@@ -902,7 +991,9 @@ class Job:
             capture = Capturer(backend, display, clock, ring, fps=cfg.fps, max_edge=PROFILES[self.dialog.meter.profile],
                 jpeg_quality=cfg.jpeg_quality, on_capture_lost=lambda: stop("屏幕捕获中断，已停止。")).start()
             prompt = self.dialog.prompt()
-            if self.opened and native and native.tail:
+            if self.web_tail:
+                prompt+="\n已在独立浏览器核实前面的步骤，不要重新打开浏览器或重复搜索。只继续用户剩余要求："+self.web_tail
+            elif self.opened and native and native.tail:
                 prompt+="\n已经在本机核实 "+self.opened+" 正在运行。不要重复启动。只按当前屏幕做接下来的要求："+native.tail
             elif self.opened:
                 prompt+="\n已在本机核实 "+self.opened+" 在前台。不要重复打开，观察屏幕后继续剩余要求。"
@@ -1011,6 +1102,7 @@ async def serve(args):
         ensure_dpi_aware()
         DATA.mkdir(parents=True,exist_ok=True)
         args.store = Checkpoint(DATA / "previous.dpapi")
+        args.web=WebTasks(DATA / "web")
         try:
             saved = args.store.read()
         except Exception:
@@ -1368,6 +1460,8 @@ async def serve(args):
             await finished
         if getattr(args,"bridge",None):
             await args.bridge.shutdown()
+        if getattr(args,"web",None):
+            await args.web.close()
         await aclose_all()
 
 
