@@ -50,12 +50,14 @@ _LOST="独立网页窗口已关闭。"
 _CHANGED="页面已切换，旧页面的操作已作废。"
 
 
-def _launch(binary,profile,headless):
+def _launch(binary,profile,headless,silent=False):
     # Edge otherwise relaunches itself on some Windows builds and loses both
     # inherited handles. Keep Chromium's sandbox and normal certificate checks.
     flags=["--edge-skip-compat-layer-relaunch","--inprivate"] if binary.name.lower()=="msedge.exe" else ["--incognito"]
     if headless:
         flags+=["--headless=new"]
+    if silent or headless:
+        flags+=["--mute-audio"]
     incoming,writer=os.pipe()
     reader,outgoing=os.pipe()
     try:
@@ -95,6 +97,7 @@ class _Pipe:
         self.loop=asyncio.get_running_loop()
         self.seq=0
         self.waiters={}
+        self.on_cast=None
         self.closed=False
         threading.Thread(target=self._read,args=(reader,),daemon=True,name="CueTern-web").start()
 
@@ -111,6 +114,10 @@ class _Pipe:
                     reply=json.loads(part)
                     if "id" in reply:
                         self.loop.call_soon_threadsafe(self._reply,reply)
+                    elif reply.get("method")=="Page.screencastFrame":
+                        callback=self.on_cast
+                        if callback:
+                            self.loop.call_soon_threadsafe(callback,reply)
         except (OSError,ValueError,RuntimeError):
             pass
         finally:
@@ -159,9 +166,10 @@ class _Pipe:
 
 
 class Browser:
-    def __init__(self,base,*,headless=False):
+    def __init__(self,base,*,headless=False,silent=False):
         self.base=Path(base).resolve()
         self.headless=headless
+        self.silent=silent
         self.pipe=self.profile=None
         self.name=self.session=self.target=self.document=""
         self.incognito=""
@@ -213,7 +221,7 @@ class Browser:
             try:
                 self.base.mkdir(parents=True,exist_ok=True)
                 self.profile=Path(tempfile.mkdtemp(prefix="window-",dir=self.base))
-                self.pipe=_Pipe(*_launch(binary,self.profile,self.headless))
+                self.pipe=_Pipe(*_launch(binary,self.profile,self.headless,self.silent))
                 await self.call("Browser.getVersion",timeout=9)
                 # A new tab without an explicit context can leave InPrivate.
                 self.incognito=(await self.call("Target.createBrowserContext",

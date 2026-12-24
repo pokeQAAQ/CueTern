@@ -1,5 +1,13 @@
 # Changelog
 
+## 0.5.0 · Planning with feedback
+
+- Give Flash more time for multi-step planning, hard choices and recovery. Offer a small set of current, named desktop controls. Check the active window, control identity, location and recent effects before proceeding.
+- Keep spoken and typed corrections bound to the current task. Check for pending edits after interruptions. Continue a verified web step without searching for the entire instruction again.
+- Add public, text-only research with source checks and separate usage counters for reasoning and model web tools.
+- Add a single-player RA2WEB adapter with search, menu selection, model-directed economy and combat, camera tracking, regrouping, and a client outcome check. The optional development benchmark can retain a silent recording of a verified win.
+- Store a bounded set of numeric counters and status codes in the existing protected recovery file. This adds no recording, screenshot or model reasoning archive.
+
 ## 0.4.0 · Plan the whole request
 
 - Added a shared text planning step for compound desktop and public web requests. Explicit local shortcuts still work without a model. The overlay shows the goal and the current step.

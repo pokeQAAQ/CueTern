@@ -175,6 +175,51 @@ def _action(part):
     return None
 
 
+PAGE_PLAY=Step("plan","在当前页面选择单人模式并开始游玩")
+PAGE_CONTINUE=Step("plan","继续未完成的网页步骤")
+
+
+def _page_request(raw):
+    """Resolve a short reference only inside a live, owned content tab.
+
+    Never feed the stripped remainder back to the public search parser. In
+    particular, "find out how, then start" refers to controls on this page.
+    """
+    if len(raw)>80 or re.search(r'[「」『』“”‘’"]|搜索|搜一下|上网|换一|另一个|新任务',raw):
+        return None
+    text=_clean(raw)
+    text=re.sub(r"^(?:(?:这个|当前|该)?(?:页面|网页|游戏|内容|界面)?(?:已经)?"
+                r"(?:加载(?:完成|完|好了?|结束)|打开了|准备好了)(?:了|啦)?[,、。 ]*)","",text)
+    text=re.sub(r"[吧啊呀啦哦]+$","",text).strip()
+    if re.fullmatch(r"(?:继续|接着)(?:执行|操作|处理|往下做|来)?",text):
+        return Route((PAGE_CONTINUE,))
+    text=_clean(re.sub(r"^(?:然后|接着|接下来|继续|再)[,、。 ]*","",text))
+    text=re.sub(r"^(?:在)?(?:当前|这个|该)(?:网页|页面|文档)(?:里|上|中)?[,、。 ]*","",text)
+    short=_compact(text)
+    # Require an affirmative final command. A question about how to play,
+    # an unrelated subject, or quoted words are never permission to start.
+    if re.fullmatch(r"(?:(?:找|看看|研究|弄清楚|了解)(?:一下|下)?(?:这个|这款)?(?:游戏)?"
+                    r"(?:怎么玩的?|如何玩|玩法)(?:[,、。]|然后|再|并且|并|接着|直接|自己)+)?"
+                    r"(?:在这里|在这页|在当前页面|进入单人模式并)?"
+                    r"(?:开玩|开始(?:游?玩|游戏)|开局|玩起来|游玩|玩一[把局]|玩它|玩这个)"
+                    r"(?:一[下局把]|这个游戏|这款游戏)?",short):
+        return Route((PAGE_PLAY,))
+    if re.fullmatch(r"(?:播放(?:视频|音频)?|开始播放|展开(?:全文|详情|更多)?|显示更多|[上下]一[页章节篇])",short):
+        return Route((Step("activate",short),))
+    if m:=re.fullmatch(r"(?:查看|阅读|读|看一看|看看|看)([上下]一[页章节篇])",short):
+        # Do not satisfy "read the next chapter" with evidence from this one.
+        return Route((Step("activate",m[1]),Step("plan","阅读当前页面正文")))
+    if text!=raw and text in {"看","读","看看","阅读","浏览","查看"}:
+        return Route((Step("plan","查看"),))
+    if text!=raw and re.match(r"^(?:查看|阅读|读|看一看|看看|浏览|总结|概括|对比|比较|告诉我|打开|点开|点击|进入)",text):
+        action=_action(text)
+        if action and action.kind in {"activate","link","title","find","scroll"}:
+            return Route((action,))
+        if not action and re.match(r"^(?:查看|阅读|读|看一看|看看|浏览|总结|概括|对比|比较|告诉我)",text):
+            return Route((Step("plan",text),))
+    return None
+
+
 def parse(text,*,follow="",simple=False,prior_query=""):
     if not 1<=len(text)<=300 or any(c in text for c in '\r\n\t|\\'):
         return None
@@ -189,6 +234,8 @@ def parse(text,*,follow="",simple=False,prior_query=""):
             any(c in pairs.sub("",raw) for c in "「」『』“”‘’\"")):
         return None
     raw=_clean(raw)
+    if follow=="page" and (request:=_page_request(raw)):
+        return request
     engine=""
     web=_WEB.match(raw)
     if web:

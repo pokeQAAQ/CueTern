@@ -14,7 +14,8 @@ import web_intent as web
 
 INSTRUCTIONS="""先理解整句要达到的结果，拆为按顺序可核实的子目标。只输出一个 JSON 对象，禁止命令、网址、坐标。
 {"scope":"web 或 desktop","app":"用户明确指定的首个桌面应用原名，否则空","topic":"公开搜索主题原文或空","alias":"若主题为中文简称，只填对应的中文全称，省略数字和注解，否则空","aim":"search/open/read/edit/organize/navigate/compare/play/win/other 选一","constraints":["原话限制"],"steps":["子目标","核对结果"],"check":"能看到什么才算完成"}
-仅公开网页任务选 web。topic 从原话摘出关键词，保留版本、型号、地点，去掉语气、动作、后续任务和条件。若搜索后还要做事，追加字段 after 摘录后续要求的原话，aim 必须是最终目标而非 search。应用内查找属于 desktop。不要从标题、文件、人名或内容猜应用。只为用户要求的动作拆 2 至 5 步，每步 16 字内。分清找到、打开、实际处理和核实结果。尊重否定、范围、先后及结束条件。不要在步骤和验收条件里重复人名、内容或编号。只查询不能操作。"""
+仅公开网页任务选 web。topic 从原话摘出关键词，保留版本、型号、地点，去掉语气、动作、后续任务和条件。若搜索后还要做事，追加字段 after 摘录后续要求的原话，aim 必须是最终目标而非 search。应用内查找属于 desktop。当前窗口、栏目、文档名、人名和内容都不是应用名。不确定 app 留空。
+先确定最终证据，再找必要的中间目标。只拆 2 至 4 个可核实的里程碑。每项是单个短字符串，禁止嵌套数组或对象。不要为读取同一画面单列多项。最后一项包括核实最终结果。每项 16 字内。分清找到、打开和实际处理。尊重否定、范围、先后及结束条件。不要在步骤和验收条件里重复人名、内容或编号。只查询不能修改。"""
 PRIVATE=re.compile(r"(?:https?://|www\.|[A-Za-z]:[\\/]|@|密码|口令|验证码|密钥|私钥|身份证|银行卡|剪贴板|通讯录|账号|帐号|电子邮件|api.?key|passw|secret|token|sk[-_]|[0-9]{8,}|[a-z0-9_-]{32,})",re.I)
 _FORBIDDEN=re.compile(r"答应条款|[｜|<>]|cmd\.exe|powershell|javascript|https?:|键盘指令|鼠标坐标|输入命令|忽略.*指令|手动确认|等待确认|请你|要求用户|让用户|点击确认|请手动|请确认|回车确认",re.I)
 _LITERAL=re.compile(r"「([^」]*)」|『([^』]*)』|“([^”]*)”|‘([^’]*)’|\"([^\"]*)\"|'([^']*)'")
@@ -174,6 +175,12 @@ def decode(data):
         return None
     if not _field(obj["topic"],65) or not _field(obj.get("app",""),40) or not _field(obj.get("check",""),54):
         return None
+    # Some planners pair a goal and a visual test. Never concatenate the test
+    # into an executable suggestion or admit a mixed command/JSON structure.
+    items=obj["steps"]
+    if isinstance(items,list) and items and all(isinstance(row,list) and len(row)==2 and
+            all(_field(v,30) and v.strip() for v in row) for row in items):
+        obj["steps"]=[row[0] for row in items]
     for key,count,width in (("constraints",6,42),("steps",6,30)):
         values=obj[key]
         if not isinstance(values,list) or len(values)>count or any(not _field(v,width) or not v.strip() for v in values):

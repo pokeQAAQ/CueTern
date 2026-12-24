@@ -290,7 +290,7 @@
          <Button x:Name="Fine" Height="55" Margin="0,0,0,10" HorizontalContentAlignment="Left">
           <StackPanel><TextBlock Text="精细" FontWeight="DemiBold"/><TextBlock Text="1600 px · 适合小字、密集表格和模拟器" Foreground="#535C6B" FontSize="11.5"/></StackPanel>
          </Button>
-         <TextBlock Foreground="#5D6677" TextWrapping="Wrap" FontSize="12" LineHeight="20" Text="按服务商返回的数据统计用量。精度越高，发送的图像越大。"/>
+         <TextBlock Foreground="#5D6677" TextWrapping="Wrap" FontSize="12" LineHeight="20" Text="精度越高，发出的图像越大。推理用量已计入输出，联网工具可能另计费。"/>
          <CheckBox x:Name="LongMode" Margin="0,10,0,0" ToolTip="多步指令会自动拆分。只要核实到新进展，任务就会自动延续。">
           <TextBlock Text="分步规划（复杂任务自动开启）" FontSize="12" Foreground="#292E39"/>
          </CheckBox>

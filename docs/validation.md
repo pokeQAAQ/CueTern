@@ -15,6 +15,40 @@ On one Windows machine the editor fixture completed eleven checks against two ed
 
 In a separate text-only run the assistant opened the first three requested documents out of four, kept the readings and identified the highest value within that set. The fourth would have changed the answer. One run with seed 12 took 2.94 seconds and used four calls totaling 2,026 reported tokens. The browser fixture checks the requested destinations and verifies the answer against its generated data. Timings and model decisions vary.
 
+## Comparing desktop choices
+
+One paired run used the same four layouts on Windows, the same Flash alias and the same synthetic input sink. Each case checked the actual destinations, the returned code or exact draft text and completion of the checklist. The first case starts on an incorrect map. Times include model response latency. Reported token totals include reasoning once.
+
+| Case | Seed passed to run | 0.4.0 result | 0.4.0 tokens | 0.5.0 result | 0.5.0 tokens | New time |
+| --- | --- | --- | ---: | --- | ---: | ---: |
+| Venue with detour | 54337 | Pass | 11,477 | Pass | 7,503 | 21.97 s |
+| Maintenance log | 3914 | Fail | 1,835 | Pass | 3,259 | 10.81 s |
+| Read-only archive | 803 | Pass | 8,948 | Pass | 3,305 | 11.50 s |
+| Exact draft | 9435 | Pass | 6,933 | Pass | 4,992 | 16.91 s |
+
+The four totals were 29,193 and 19,059 tokens. Elapsed time rose from 30.53 to 61.19 seconds. The unsuccessful baseline case exited early. Repeating a call can change the result and the cost. These four cases cannot establish a general success rate.
+
+Use the following commands from the validation app directory to recreate these inputs. The command-line entry point adds eleven times the case number to the base seed.
+
+```powershell
+.\python\python.exe -E -s -B -X utf8 panel\bench_goals.py --online --case 0 --seed 54337 --detour
+.\python\python.exe -E -s -B -X utf8 panel\bench_goals.py --online --case 1 --seed 3903
+.\python\python.exe -E -s -B -X utf8 panel\bench_goals.py --online --case 2 --seed 781
+.\python\python.exe -E -s -B -X utf8 panel\bench_goals.py --online --case 3 --seed 9402
+```
+
+## Single-player benchmark
+
+This opt-in check uses real Bing results, live RA2WEB pages, a new private headless browser and a configured Flash account. It incurs API usage and downloads the website's resources in the browser. Run only with permission to use the service. The harness forbids desktop input and external application launches during the attempt. It observes the actual worker and browser. No game state, opponent or model response is supplied by the test.
+
+```powershell
+.\python\python.exe -E -s -B -X utf8 panel\bench_skirmish.py --online --record --output .\runs\match-01
+```
+
+Choose a fresh output directory. The optional `--record` mode uses locally installed FFmpeg and ffprobe on PATH. A browser screencast starts before the first search. The output reproduces elapsed time at 24 frames per second with no audio. Normal failure or cancellation removes the pending video. Only a verified win and a checked stream keep a video. The diagnostic event log is separate. Without this flag the test takes a few milestone images. No recording tools are needed by the desktop app.
+
+A development run against version 0.87.3 on 黄金国 (2) with one easy computer, speed 6, 10,000 credits and no extra starting units reached a verified victory 570.53 seconds after submitting the text request. Ten strategic decisions and the initial outline used 8,049 reported tokens. The client accepted 278 orders. Other attempts included timeouts and defeats. This checks one supported strategy game with a public player API. It cannot establish reliable outcomes in other games or general pixel-only control.
+
 ## Public web acceptance
 
 The offline suite includes intent boundaries, interrupted navigation, changed input, obstructed cells, cancellation and win verification. The additional online check makes real requests to Bing, the selected Python documentation result and [Nifkit](https://nifkit.com/zh/minesweeper/). It disables the cloud planner, desktop capture and Windows input backend. Browser events target the private test window. Use this opt-in check after `scripts/test.ps1`.

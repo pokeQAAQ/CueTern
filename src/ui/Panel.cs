@@ -40,8 +40,8 @@ sealed partial class PanelApp {
     IntPtr handle, target;
     Process worker;
     bool ready, active, paused, live, fresh=true, mini, left, closing, hotkey, waiting, stopping;
-    int id, phase, unknown, calls, zooms;
-    long tokens, inTok, outTok;
+    int id, phase, unknown, calls, zooms, thoughts, searches, fetches;
+    long tokens, inTok, outTok, reasoning;
     bool replay, details, settings, stopRequested;
     bool assisting, watching;
     string taskCaption="", taskStage="", stepCount="";
@@ -470,7 +470,7 @@ sealed partial class PanelApp {
         fresh=true;details=replay=settings=false;last="";messages.Children.Clear();actions.Clear();activeChoices.Clear();
         taskCaption=taskStage=stepCount="";
         Get<CheckBox>("LongMode").IsChecked=false;Show("Restore",false);Label("Actions").Text="";
-        unknown=calls=zooms=0;tokens=inTok=outTok=0;Usage();elapsed.Reset();Label("Clock").Text="";
+        unknown=calls=zooms=thoughts=searches=fetches=0;tokens=inTok=outTok=reasoning=0;Usage();elapsed.Reset();Label("Clock").Text="";
         input.Clear();if(!inCall)input.Focus();State(ready?"就绪":"正在启动","#19AD63");Help();IdleTranscript();Update();
     }
     void Help(){Progress(inCall?"随时说新要求  ·  双按 Esc 挂断":"Ctrl + Alt + 空格 唤起   ·   双按 Esc 停止");}
@@ -620,9 +620,15 @@ sealed partial class PanelApp {
             inTok=Convert.ToInt64(e["inputs"]);outTok=Convert.ToInt64(e["outputs"]);tokens=inTok+outTok;
             unknown=Convert.ToInt32(e["unknown"]);calls=Convert.ToInt32(e["calls"]);
             zooms=Convert.ToInt32(e["zooms"]);
+            thoughts=e.ContainsKey("thoughts")?Convert.ToInt32(e["thoughts"]):0;
+            searches=e.ContainsKey("searches")?Convert.ToInt32(e["searches"]):0;
+            fetches=e.ContainsKey("fetches")?Convert.ToInt32(e["fetches"]):0;
+            reasoning=e.ContainsKey("reasoning")?Convert.ToInt64(e["reasoning"]):0;
         }
         Label("TierName").Text=tier=="eco"?"省量":tier=="fine"?"精细":"均衡";
         string note=String.Format("已知输入 {0:N0}   ·   输出 {1:N0}\n请求 {2} 次，局部复核 {3} 次\n累计 {4:N0} tokens",inTok,outTok,calls,zooms,tokens);
+        if(thoughts>0)note+=String.Format("\n思考 {0} 次，输出中含 {1:N0} 个推理 token",thoughts,reasoning);
+        if(searches+fetches>0)note+=String.Format("\n模型联网搜索 {0} 次，读取网页 {1} 次",searches,fetches);
         if(unknown>0)note+="\n另有 "+unknown+" 次请求未返回用量。";
         Label("Totals").Text=note;
         Label("Usage").ToolTip=note;

@@ -9,6 +9,9 @@ REASONS = {
     "search": "搜索框或内容已变化，未重复提交。",
     "query": "没能提取可靠的搜索词，未输入整句指令。",
     "field": "没能核实输入位置，已跳过这次输入。",
+    "field_changed": "输入前焦点变了，未向其他输入框写入。",
+    "input_pending": "输入可能已经生效，未能重新核对原输入框，没有重复输入或提交。",
+    "input_sent": "已输入一次，暂时无法核对输入框内容，没有重复输入或提交。",
     "target": "没能定位到可操作的目标控件。",
     "disabled": "目标控件暂时不可用，未点击。",
     "sensitive": "未能核实敏感操作的目标或范围，已跳过这一步。",
@@ -41,7 +44,7 @@ def locate(reason, fallback="target"):
     for marker, code in (
         ("回到了相同", "loop"), ("没有变化", "idle"), ("已处理", "repeat"),
         ("悬浮窗", "covered"), ("整句", "query"), ("搜索", "search"),
-        ("输入框", "search"), ("窗口", "window"), ("不能点击", "disabled"),
+        ("编辑框已变", "field_changed"), ("输入框", "field"), ("窗口", "window"), ("不能点击", "disabled"),
         ("超时", "zoom_timeout"), ("变化", "changed"), ("改变", "changed"),
     ):
         if marker in text:
@@ -103,6 +106,11 @@ def receipt(job, explanation):
 
 def partial(job, reason=""):
     cause = reason or getattr(job, "blocker", "") or getattr(job, "skip_reason", "")
+    pending=getattr(getattr(job.dialog,"work",None),"pending_write",None)
+    if pending:
+        cause="input_sent" if getattr(pending,"sent",False) else "input_pending"
+    elif cause in {"target","changed","no_step","field"} and getattr(job,"edit_issue",""):
+        cause=job.edit_issue
     if not cause:
         cause = "refused" if job.skips else "no_step"
     return "partial", receipt(job, REASONS.get(cause, REASONS["no_step"]))
@@ -127,6 +135,10 @@ def incomplete(job, result):
         return partial(job, status)
     if status == "done" and job.skips:
         return partial(job, getattr(job, "skip_reason", "") or "refused")
+    if status=="done" and (getattr(job,"blocker","") or getattr(job,"edit_issue","")):
+        claim=str(getattr(result,"summary","") or "")
+        if re.search("未执行|没有执行|尚未完成|未能完成|无法继续|无法执行|没能完成|未完成任务",claim):
+            return partial(job)
     return None
 
 

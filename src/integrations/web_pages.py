@@ -126,7 +126,9 @@ async def ready(browser,check,*,query="",seconds=9):
                 return page
             previous=page
         await asyncio.sleep(.16)
-    raise WebError("没有读到可用的搜索结果。" if query else "网页还没有显示可读内容。")
+    if query:
+        raise Unavailable("没有读到可用的搜索结果。")
+    raise WebError("网页还没有显示可读内容。")
 
 
 async def search(browser,check,term):

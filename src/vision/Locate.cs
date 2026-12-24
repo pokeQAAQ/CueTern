@@ -67,7 +67,7 @@ class Locate {
                 if(label.Length>96)label="";
                 bool toolbar=focus && !secure && (type=="Edit" || type=="ComboBox") && InBrowserToolbar(node,GetForegroundWindow());
                 items.Add(new{role=type,name=label,aid=secure?"":el.AutomationId,enabled=el.IsEnabled,secure=secure,toolbar=toolbar,pid=el.ProcessId,
-                              runtime=focus && !secure && el.HasKeyboardFocus?RuntimeKey(node):"",
+                              runtime=!secure && (!focus || el.HasKeyboardFocus)?RuntimeKey(node):"",
                               searchRole=focus && !secure && SearchRole(node),
                               x=rect.X,y=rect.Y,w=rect.Width,h=rect.Height});
                 if(focus || secure)break;
@@ -90,7 +90,7 @@ class Locate {
         }else{
             foreach(object label in (System.Collections.IEnumerable)r["names"]){
                 string s=Convert.ToString(label);
-                if(s.Length>=1 && s.Length<=60 && rules.Count<5)
+                if(s.Length>=1 && s.Length<=60 && rules.Count<8)
                     rules.Add(new PropertyCondition(AutomationElement.NameProperty,s,PropertyConditionFlags.IgnoreCase));
             }
         }
@@ -136,6 +136,7 @@ class Locate {
                 var name=e.Name??"";
                 var aid=e.AutomationId??"";
                 result.Add(new{role=e.ControlType.ProgrammaticName.Replace("ControlType.",""),
+                    pid=e.ProcessId,runtime=RuntimeKey(n),
                     name=name.Length<=96?name:"",aid=aid.Length<=96?aid:"",secure=false,
                     proof=proof && topLevel,enabled=e.IsEnabled,x=rect.X,y=rect.Y,w=rect.Width,h=rect.Height});
             }catch(ElementNotAvailableException){}

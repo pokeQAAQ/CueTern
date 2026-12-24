@@ -20,6 +20,26 @@ PRIVATE = re.compile(r"(?:密码|口令|验证码|密钥|password|passcode|secre
 ACTION = re.compile(r"^(?:click|double|press|drag|scroll|move|hold|release|type|copy|open)\b")
 
 
+def diagnostic(row):
+    """One bounded, vocabulary-only observation. Never pass this to prompt()."""
+    import outcomes
+    if not isinstance(row,dict):
+        return {}
+    result={}
+    for k,choices in (("status",{"done","partial","error","paused","asked","stopped","unverified","cancelled"}),
+                      ("mode",{"new","retry","continue","choice","handled","clarify"}),
+                      ("cause",set(outcomes.REASONS)),
+                      ("path",{"desktop","web","single","reference","local"})):
+        if isinstance(row.get(k),str) and row[k] in choices:
+            result[k]=row[k]
+    for k in ("ms","calls","inputs","outputs","reasoning","thoughts","searches","fetches","unknown",
+              "zooms","turns","choices","chosen","fallback","misses","done","steps","voice","pending"):
+        n=row.get(k)
+        if type(n) is int and 0<=n<2**31:
+            result[k]=n
+    return result
+
+
 def clean(value, length=256):
     return PRIVATE.sub("[已隐去]", redact(str(value)))[:length]
 
@@ -87,6 +107,7 @@ class Conversation:
         self.last_question = ""
         self.recent = []
         self.meter = Meter()
+        self.diagnostics=[]
         self.work = Work()
         self.caption=""
 
@@ -200,13 +221,28 @@ class Conversation:
         if status == "done" and self.plan.steps:
             self.plan.done = len(self.plan.steps)
 
+    def record(self,job,status):
+        before=job.start_usage
+        stats=self.meter.report()
+        diff={k:v-before.get(k,0) for k,v in stats.items() if type(v) is int}
+        route=("single" if getattr(job,"in_match",False) else
+               "reference" if job.research_used and not job.brain and not job.strategy else
+               "desktop" if job.brain else "web" if job.strategy and job.strategy.scope=="web" else "local")
+        row=diagnostic(dict(diff,**job.decisions,status=status,mode=self.work.mode,path=route,
+                         cause=job.edit_issue or job.blocker,ms=int(1000*(job.loop.time()-job.begin_time)),
+                         turns=job.turn,done=self.plan.done,steps=len(self.plan.steps),
+                         voice=int(job.spoken),pending=int(bool(self.work.pending_write))))
+        self.diagnostics=(self.diagnostics+[row])[-12:]
+
     def snapshot(self):
         seq=self.work.sequence
         return dict(version=1, timestamp=int(time.time()), requests=[clean(t,4000) for t in self.requests],
                     actions=self.actions, reply=self.reply, replies=self.replies, recent=self.recent,
                     plan=self.plan.state(), notes=self.plan.notes, live=self.live, long=self.long,
                     status=self.status, turns=self.turns, usage=self.meter.report(),
+                    diagnostics=[diagnostic(r) for r in self.diagnostics[-12:]],
                     working_goal=clean(self.work.goal,4000),spoken_goal=self.spoken,
+                    unverified_input=bool(self.work.pending_write),
                     effect=self.work.effect,
                     sequence=seq.index if seq else None,pending_input=bool(seq and seq.awaiting_field))
 
@@ -221,6 +257,9 @@ class Conversation:
         dialog.plan.done = obj["plan"]["done"]
         dialog.plan.notes = obj["notes"]
         dialog.meter = Meter(obj.get("usage"))
+        history=obj.get("diagnostics")
+        if isinstance(history,list):
+            dialog.diagnostics=[item for raw in history[-12:] if (item:=diagnostic(raw))]
         # Old versions paused at a per-profile token threshold. A restored
         # task remains paused for review, with no spending unlock required.
         if dialog.status=="limit":

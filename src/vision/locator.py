@@ -12,7 +12,7 @@ import sys
 import threading
 import time
 import unicodedata
-from PIL import Image, ImageChops, ImageStat, ImageDraw
+from PIL import Image, ImageChops, ImageStat, ImageDraw, JpegImagePlugin
 import win32gui
 from freefall.act.mapping import Mapping
 from freefall.capture.gate import encode_jpeg, downscale, thumbnail, diff_score
@@ -148,11 +148,19 @@ def norm(s):
 
 def variants(s):
     token = norm(s)
-    short = re.sub(r"(?:按钮|选项卡|图标|菜单项|复选框|button)$", "", token)
+    suffix = r"(?:按钮|选项卡|图标|菜单项|复选框|button)$"
+    prefix = r"^(?:进入|点击|点按|双击|选择|打开)(?=.{2,})"
+    short = re.sub(suffix, "", token)
     # Allow a verb the planner added before an otherwise exact caption.
     # Never use a substring search: “不保存” and “保存” are different actions.
-    plain = re.sub(r"^(?:进入|点击|点按|双击|选择|打开)(?=.{2,})", "", short)
-    return {x for x in [token,short,plain] if x}
+    plain = re.sub(prefix, "", short)
+    names={x for x in (token,short,plain) if x}
+    # UIA NameProperty ignores case, but *not* spaces or character width.
+    # Send literal spellings as well, without introducing new aliases.
+    raw=s.strip(' \t\r\n"“”「」')
+    brief=re.sub(suffix,"",raw,flags=re.I).rstrip()
+    bare=re.sub(prefix,"",brief).strip(' \t\r\n"“”「」')
+    return names | {x for x in (raw,brief,bare) if x and norm(x) in names}
 
 
 @dataclass
@@ -163,6 +171,38 @@ class Hit:
     method: str
     role: str = "Button"
     element: dict | None = None
+    caption: tuple[int,int] | None = None
+
+
+def _same_control(first,second):
+    """Identity supplied by a provider must survive re-probing, even at the same pixel."""
+    return bool(first and second and second.get("enabled") and not second.get("secure")
+                and all(k not in first or first[k]==second.get(k) for k in ("role","name","aid"))
+                and all(not first.get(k) or first[k]==second.get(k) for k in ("pid","runtime"))
+                and all(abs(first[k]-second[k])<=2 for k in ("x","y","w","h")))
+
+
+def _at_point(item,point):
+    x,y=point
+    return item["x"]<=x<item["x"]+item["w"] and item["y"]<=y<item["y"]+item["h"]
+
+
+def _surface_control(items,point):
+    return next((item for item in items if item.get("role") in ROLES|{"Edit"} and _at_point(item,point)),None)
+
+
+def _conflicts(items,point,label):
+    """Visual evidence cannot override the actual control under the intended point."""
+    for item in items:
+        if not _at_point(item,point):
+            continue
+        if item.get("secure") or item.get("enabled") is False:
+            return True
+        if item.get("role") in ROLES|{"Edit"}:
+            aid=re.sub(r"(?<=[a-z])(?=[A-Z])"," ",(item.get("aid") or "").replace("_"," "))
+            if (item.get("name") and norm(item["name"]) not in variants(label) or RISKY.search(aid)):
+                return True
+    return False
 
 
 def native_match(items, point, label):
@@ -171,7 +211,7 @@ def native_match(items, point, label):
     kind=field_intent(label)
     for el in items:
         l,t,w,h = [el[k] for k in ("x","y","w","h")]
-        if not(l <= x < l+w and t <= y < t+h):
+        if not _at_point(el,point):
             continue
         if el["secure"]:
             raise Protected("密码框")
@@ -251,7 +291,7 @@ def ocr_candidates(lines, label, origin, point=None, scale=1):
                     if (point and "图标" in label and abs(cx-point[0])<36 and 20<=cy-point[1]<=95):
                         # Desktop/emulator labels sit below the icon; validate
                         # the caption but keep the point inside the artwork.
-                        hits.append(Hit(point[0],point[1],s,"图标文字"))
+                        hits.append(Hit(point[0],point[1],s,"图标文字",caption=(cx,cy)))
                     else:
                         hits.append(Hit(cx,cy,s,"本机文字"))
     return hits
@@ -278,6 +318,61 @@ def substantially_changed(a,b):
     return max(ImageStat.Stat(diff).mean)>13 or sum(diff.convert("L").histogram()[56:])>116
 
 
+def _target_changed(a,b,*,lossy=False):
+    """A tiny glyph can disappear without changing a 112 x 68 average."""
+    if substantially_changed(a,b):
+        return True
+    # JPEG chroma subsampling is especially noisy around coloured text. Compare
+    # luma for compressed frames, all channels for successive native patches.
+    if lossy:
+        delta=ImageChops.difference(a.convert("L"),b.convert("L"))
+        return sum(delta.histogram()[40:])>=max(3,math.ceil(a.width*a.height*.03))
+    red,green,blue=ImageChops.difference(a.convert("RGB"),b.convert("RGB")).split()
+    delta=ImageChops.lighter(ImageChops.lighter(red,green),blue)
+    return sum(delta.histogram()[36:])>=max(3,math.ceil(a.width*a.height*.012))
+
+
+def _frame_changed(shot,image,area,*,target=False):
+    """Compare in the model's pixel grid, preserving its fractional display scale."""
+    sx,sy=shot.width/image.width,shot.height/image.height
+    l,t,r,b=area
+    box=(max(0,math.floor(l*sx)),max(0,math.floor(t*sy)),
+         min(shot.width,math.ceil(r*sx)),min(shot.height,math.ceil(b*sy)))
+    if box[2]<=box[0] or box[3]<=box[1]:
+        return True
+    before=shot.crop(box)
+    # A 16px coloured icon may occupy only five screenshot pixels. Reproduce
+    # the capture's JPEG grid on a small tile, including a block of padding,
+    # so normal chroma subsampling cannot masquerade as a moving button.
+    x,y=max(0,box[0]//16*16-16),max(0,box[1]//16*16-16)
+    r,b=min(shot.width,box[2]+16),min(shot.height,box[3]+16)
+    sample=(x/sx,y/sy,min(image.width,r/sx),min(image.height,b/sy))
+    tile=image.resize((r-x,b-y),Image.Resampling.BILINEAR,box=sample)
+    if getattr(shot,"quantization",None) and shot.mode=="RGB":
+        buf=io.BytesIO()
+        tile.convert("RGB").save(buf,"JPEG",qtables=shot.quantization,
+                                 subsampling=JpegImagePlugin.get_sampling(shot))
+        buf.seek(0)
+        tile=Image.open(buf)
+    after=tile.crop((box[0]-x,box[1]-y,box[2]-x,box[3]-y))
+    return _target_changed(before,after,lossy=True) if target else substantially_changed(before,after)
+
+
+def _feature(image,x,y):
+    """A blank patch is never evidence of artwork, even with a caption nearby."""
+    crop=image.crop((max(0,x-18),max(0,y-18),min(image.width,x+18),min(image.height,y+18)))
+    if min(crop.size)<8:
+        return False
+    w,h=crop.size
+    for band in crop.convert("RGB").split():
+        # Require edges in both directions, not a separator line or gradient.
+        dx=ImageChops.difference(band.crop((0,0,w-2,h)),band.crop((2,0,w,h)))
+        dy=ImageChops.difference(band.crop((0,0,w,h-2)),band.crop((0,2,w,h)))
+        if sum(dx.histogram()[32:])>=8 and sum(dy.histogram()[32:])>=8:
+            return True
+    return False
+
+
 class Screen:
     """Keep only the latest physical frame in process. Never write it to disk."""
     name="panel"
@@ -300,6 +395,7 @@ class Screen:
 class Native:
     def __init__(self):
         self.p=None
+        self.available=None
 
     async def ask(self, req):
         try:
@@ -311,8 +407,16 @@ class Native:
                 self.p.stdin.write(json.dumps(req).encode("ascii")+b"\n")
                 await self.p.stdin.drain()
                 data=json.loads(await self.p.stdout.readline())
-                return data if isinstance(data,list) else []
+                self.available=isinstance(data,list)
+                return data if self.available else []
+        except asyncio.CancelledError:
+            # The helper has no request IDs. Its pending response must never
+            # be consumed as the next task's point or focus observation.
+            self.available=False
+            await self.close()
+            raise
         except (OSError,TimeoutError,ValueError):
+            self.available=False
             await self.close()
             return []
 
@@ -355,6 +459,11 @@ class Locator:
         self.bound=0
         self.last_point=None
         self.last_window=0
+        self._anchors=[]
+        self._surface=None
+        self._posted=None
+        self._size=None
+        self._center=None
 
     async def text_candidates(self,hwnd,label,frame):
         """Discover exact captions on a canvas. Posting still requires a new local crop."""
@@ -415,7 +524,8 @@ class Locator:
         # Re-probe the visible control at its current physical position.
         probe=await self.native.ask(dict(op="point",x=hit.x,y=hit.y))
         match=native_match(probe,pos,label)
-        if not match or match.role!=hit.role or math.dist(pos,(match.x,match.y))>10:
+        if (not match or not _same_control(hit.element,match.element)
+                or math.dist(pos,(match.x,match.y))>10):
             raise Changed("控件的位置已经变化，请重新观察。")
         self.bound=hwnd
         hit.method="窗口控件"
@@ -425,6 +535,10 @@ class Locator:
     async def refine(self, frame, cmd, label):
         self.checked=None
         self.bound=0
+        self._anchors=[]
+        self._surface=None
+        self._posted=None
+        self._size=None
         mapping=Mapping.for_frame(frame)
         point=tuple(round(v) for v in mapping.to_global(cmd.args["x"],cmd.args["y"]))
         self.last_point=point
@@ -440,30 +554,30 @@ class Locator:
             raise Changed("缺少点击对象，请先 note 目标再点击。")
         area=crop_area(img.size,px,py)
         crop=img.crop(area)
+        changed=False
         if self.job.live:
+            if not getattr(self.job,"demo",False) and (not self.last_window
+                    or self.last_window==getattr(self.job,"panel",0) or root_at(point)!=self.last_window):
+                raise Changed("目标不在当前前台窗口，正在重新定位。")
             shot=Image.open(io.BytesIO(frame.jpeg))
-            area_small=tuple(round(p*shot.size[i%2]/img.size[i%2]) for i,p in enumerate(area))
-            if substantially_changed(shot.crop(area_small).resize(crop.size),crop):
-                raise Changed("目标附近画面已变化，请重新核对。")
+            changed=_frame_changed(shot,img,area)
         ox,oy=origin[0]+area[0],origin[1]+area[1]
         items=await self.native.ask(dict(op="point",x=x,y=y))
         hit=native_match(items,point,label)
         pilot=getattr(self.job,"pilot",None)
         candidate=getattr(pilot,"hit",None)
         canvas=bool(candidate and not getattr(pilot,"disabled",True) and candidate.method=="本机文字")
-        if canvas and any(item.get("secure") or item.get("enabled") is False
-                          or (item.get("role") in ROLES|{"Edit"} and item.get("name")
-                              and norm(item["name"]) not in variants(label)) for item in items):
+        if canvas and _conflicts(items,point,label):
             raise Protected("文字所在位置与系统控件不一致，已暂停。")
         # A window-wide name lookup could jump from an in-game close glyph
         # to the OS caption button. Probe the requested area itself instead.
         if not hit and self.last_window and "关闭" not in label and not canvas:
             hit=await self.look_up(self.last_window,label)
-            if hit and self.job.live:
-                new_area=crop_area(img.size,hit.x-origin[0],hit.y-origin[1])
-                old_area=tuple(round(p*shot.size[i%2]/img.size[i%2]) for i,p in enumerate(new_area))
-                if substantially_changed(shot.crop(old_area).resize(crop.size),img.crop(new_area)):
-                    raise Changed("刚刚找到的控件附近有变化。")
+        # Only an independently named control or a second local read of a
+        # known caption may survive a redraw outside the target.
+        risky=RISKY.search(label+" "+(hit.label if hit else ""))
+        if changed and (risky or not (canvas or hit and hit.element)):
+            raise Changed("目标附近画面已变化，请重新核对。")
         if hit is None:
             lines=await self.native.read(crop,label)
             hit=ocr_match(lines,label,(ox,oy),point)
@@ -504,11 +618,42 @@ class Locator:
         if xy is None:
             raise Uncertain("目标不在所选屏幕里。")
         self.last_point=hit.x,hit.y
-        if self.last_window and self.last_window!=win32gui.GetForegroundWindow():
-            raise Changed("前台窗口已改变，正在重新定位。")
-        if self.last_window and hit.method in ("控件","输入框","窗口控件") and root_at((hit.x,hit.y))==self.last_window:
+        # Downscaled frames can round a click across a control/window boundary.
+        self._posted=tuple(round(v) for v in mapping.to_global(*xy))
+        self._size=img.size
+        if self.last_window:
+            if (self.last_window!=win32gui.GetForegroundWindow()
+                    or any(root_at(pos)!=self.last_window or self.job.inside(pos)
+                           for pos in {self.last_point,self._posted,hit.caption} if pos)):
+                raise Changed("前台窗口已改变，正在重新定位。")
             self.bound=self.last_window
-        area=(hit.x-origin[0]-56,hit.y-origin[1]-34,hit.x-origin[0]+56,hit.y-origin[1]+34)
+        self._center=cx,cy=hit.x-origin[0],hit.y-origin[1]
+        if not hit.element:
+            if _conflicts(items,self.last_point,label):
+                raise Protected("目标所在位置与系统控件不一致，已暂停。")
+            item=_surface_control(items,self.last_point)
+            self._surface=dict(item) if item else None
+            if hit.method in ("图标文字","局部复核") and not _feature(img,cx,cy):
+                raise Uncertain("落点看不到清晰图形，正在重新查找。")
+        area=(cx-56,cy-34,cx+56,cy+34)
+        focus=(cx-16,cy-16,cx+16,cy+16)
+        if hit.element:
+            hit.element=el=dict(hit.element)
+            # A sibling next to a named control may animate continuously. Its
+            # pixels are not part of a provider-identified button's bounds.
+            if el.get("runtime") and el.get("pid") and el.get("name") and not risky:
+                left,top=el["x"]-origin[0],el["y"]-origin[1]
+                def clip(box):
+                    return (max(box[0],math.floor(left)),max(box[1],math.floor(top)),
+                            min(box[2],math.ceil(left+el["w"])),min(box[3],math.ceil(top+el["h"])))
+                area,focus=clip(area),clip(focus)
+        anchors=[focus]
+        if hit.caption:
+            tx,ty=hit.caption[0]-origin[0],hit.caption[1]-origin[1]
+            anchors.append((tx-32,ty-12,tx+32,ty+12))
+        if self.job.live and any(_frame_changed(shot,img,box,target=True) for box in [area,*anchors]):
+            raise Changed("目标本身已改变，正在重新定位。")
+        self._anchors=[(box,img.crop(box)) for box in anchors]
         self.checked=(area,img.crop(area),hit)
         return xy,hit
 
@@ -516,14 +661,39 @@ class Locator:
         if not self.checked:
             return False
         area,patch,hit=self.checked
-        if self.bound and (win32gui.GetForegroundWindow()!=self.bound or root_at((hit.x,hit.y))!=self.bound):
+        if self.bound and (win32gui.GetForegroundWindow()!=self.bound
+                or any(root_at(pos)!=self.bound or self.job.inside(pos)
+                       for pos in {(hit.x,hit.y),self._posted,getattr(hit,"caption",None)} if pos)):
             return False
-        return not self.job.inside((hit.x,hit.y)) and not substantially_changed(
-            patch,self.screen.latest.crop(area))
+        image=self.screen.latest
+        return bool(image and (not self._size or image.size==self._size) and not self.job.inside((hit.x,hit.y))
+                    and not substantially_changed(patch,image.crop(area))
+                    and all(not _target_changed(old,image.crop(box)) for box,old in self._anchors))
+
+    async def recheck(self):
+        """Final read-only probe after assessment. Never retry a stale click."""
+        current=self.checked
+        if not self.bound or not self.verify():
+            return False
+        hit=current[2]
+        point=self._posted or (hit.x,hit.y)
+        try:
+            items=await self.native.ask(dict(op="point",x=point[0],y=point[1]))
+            if (getattr(self.native,"available",None) is False or current is not self.checked
+                    or not self.verify()):
+                return False
+            if hit.element:
+                match=native_match(items,point,hit.label)
+                return bool(match and _same_control(hit.element,match.element))
+            actual=_surface_control(items,point)
+            return (not _conflicts(items,point,hit.label) and
+                    (actual is None if self._surface is None else _same_control(self._surface,actual)))
+        except (Uncertain,OSError,TimeoutError,ValueError,TypeError,KeyError,AttributeError):
+            return False
 
     def preview(self):
         area,patch,hit=self.checked
-        x,y=area[0]+56,area[1]+34
+        x,y=self._center or (area[0]+56,area[1]+34)
         image=self.screen.latest.crop((x-148,y-40,x+148,y+40))
         draw=ImageDraw.Draw(image)
         draw.ellipse((134,26,162,54),outline="#211B19",width=4)

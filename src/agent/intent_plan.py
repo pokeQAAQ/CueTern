@@ -15,6 +15,7 @@ import win32gui
 from freefall.types import Message
 import web_intent as web
 import goal
+import deliberation as deep
 from goal import Outline,decode
 import web_plan
 from search_entry import simple_topic,work_start
@@ -99,12 +100,18 @@ def candidate(job):
     current=_prior(job) or _last_local(job)
     new_lookup=bool(re.search(r"搜索(?!结果|页|框|栏)|搜一下|搜一搜|查询|查一下|换个主题|重新搜|^搜",raw))
     prior=current if current and not new_lookup and web_plan._MORE.search(raw) else ""
-    if cur and not (prior and playing) and not goal.local_context(source):
+    page_reference=bool(cur and cur.kind=="page" and re.search(
+        r"(?:在)?(?:当前|这个|该)(?:网页|页面)(?:里|上|中)?(?:查询|查看|阅读|打开|点击|浏览|看看|播放)",raw))
+    if cur and not (prior and playing) and (page_reference or not goal.local_context(source)):
         continuation=web.parse(raw,follow=cur.kind,prior_query=cur.query)
         if continuation and continuation.steps[0].kind!="search":
             return None
     # Private/application-local work must not be promoted into a public search
     # by either the model or a parser matching an embedded "search" verb.
+    if playing and not cur and not prior:
+        import skirmish
+        if skirmish.subject(raw):
+            return source,"web",route,""
     direct_query=bool(route and route.steps[0].kind=="search")
     public=((direct_query or not goal.local_context(source)) and (web_plan._eligible_web(raw) or
                 bool(prior and playing and not web_plan._ATTACHED.search(raw) and not web._UNSAFE.search(web_plan._NO_INSTALL.sub("",raw)))))
@@ -140,24 +147,44 @@ async def understand(job,info=None):
         job.progress("正在理解你的目标，拆分步骤")
         payload={"用户要求":goal.external_text(raw),"可用范围":scope}
         if named:
+            import field_action
+            payload["用户要求"]=field_action.planning_text(raw,named)
             payload["原话中已核实的应用名"]=named
         if prior:
             payload["刚才在同一个标签页搜索的主题"]=prior
         msgs=[Message("system",goal.INSTRUCTIONS),Message("user",json.dumps(payload,ensure_ascii=False,separators=(",",":")))]
         try:
-            async with asyncio.timeout(9):
-                obj=decode(await model.query(msgs,(),280))
+            if getattr(model,"can_think",False):
+                job.progress("正在思考完成条件和步骤")
+                # Reserve extended deliberation for multi-step or ambiguous
+                # goals. A short plan still needs space for its actual answer.
+                careful=(len(raw)>44 or prior or flow.recovery.attempts or
+                         re.search(r"对比|比较|总结|分类|分析|同时|分别|另外|找出|逐一|每个|如果|直到",raw))
+                if scope=="web" and web_plan._is_play(raw) and not careful:
+                    # Exact, single-purpose navigation needs a compact outline.
+                    # Save the long reasoning budget for the actual play.
+                    obj=decode(await model.query(msgs,(),360))
+                else:
+                    obj=decode(await model.query(msgs,(),280,level=deep.PLAN if careful else deep.STEP))
+                if not obj and not job.kill.stopped and not job.reason:
+                    obj=decode(await model.query(msgs,(),360))
+            else:
+                async with asyncio.timeout(9):
+                    obj=decode(await model.query(msgs,(),280))
         except (TimeoutError,ValueError,RuntimeError,OSError):
             obj=None
         if job.kill.stopped or job.reason:
             raise asyncio.CancelledError
     if scope=="web":
+        import skirmish
         if not obj and not job.web and getattr(getattr(job,"entry",None),"query",""):
             # An unambiguous search can still use the local focused field.
             return None
         if prior and prior not in {_prior(job),_last_local(job)}:
             return None
-        if obj and obj["scope"]=="desktop" and not existing and not prior:
+        if not prior and (subject:=skirmish.subject(raw)):
+            plan=skirmish.outline(raw,subject,obj,existing)
+        elif obj and obj["scope"]=="desktop" and not existing and not prior:
             plan=goal.desktop(raw,obj)
         else:
             plan=web_plan.build(unicodedata.normalize("NFKC",raw).strip(" 。!！"),obj,existing,prior,owned=bool(prior and _prior(job)))

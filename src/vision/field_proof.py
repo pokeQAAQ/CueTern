@@ -138,3 +138,52 @@ async def after(job,ticket:Ticket|None,*,empty=False)->bool|None:
         pass
     ticket.retire()
     return None
+
+
+@dataclass(repr=False)
+class PendingWrite:
+    """One possible write, never a capability to retype or submit.
+
+    UIA can lag a successful Windows input call. Only retain the value in
+    memory until this editor reports it or the user changes the task.
+    """
+    hwnd:int
+    runtime:str
+    pid:int
+    text:str
+    sent:bool=False
+
+    @classmethod
+    def start(cls,ticket):
+        return cls(ticket.hwnd,ticket.runtime,ticket.pid,ticket._expected)
+
+    async def observed(self,job):
+        if not self.hwnd or job.kill.stopped or self.hwnd!=win32gui.GetForegroundWindow():
+            return False
+        fresh=await before(job,self.text)
+        if not fresh:
+            return False
+        try:
+            return ((fresh.hwnd,fresh.pid,fresh.runtime)==(self.hwnd,self.pid,self.runtime)
+                    and await after(job,fresh) is True)
+        finally:
+            fresh.retire()
+
+
+def repeat_requested(request):
+    instructions=goal.external_text(request)
+    return (not re.search("不|别|禁止|无需|避免|勿|取消|只|[吗?？]",instructions) and
+            bool(re.search("连续输入两次|再输入一次|输入两次|重复输入一次",instructions)))
+
+
+async def settle(job,ticket):
+    """Wait for a delayed accessibility update without posting more input."""
+    for delay in (0,.06,.14,.28):
+        if delay:
+            await asyncio.sleep(delay)
+        if job.kill.stopped:
+            raise asyncio.CancelledError
+        same=await after(job,ticket)
+        if same is not False:
+            return same
+    return False

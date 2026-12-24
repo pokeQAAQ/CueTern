@@ -434,8 +434,21 @@ class Pipeline(unittest.IsolatedAsyncioTestCase):
         self.assertIn("刚从这里返回",str(self.records))
         self.assertEqual(j.skips,0)
 
+    def visible_canvas(self,cx,cy):
+        """The vision model's crop answer needs a real visible mark at its center."""
+        from PIL import ImageDraw
+        def grab(*args):
+            image=Image.new("RGB",(1200,700),"#EEEAFA" if not self.dry.posted else "#C6D1E2")
+            if not self.dry.posted:
+                pen=ImageDraw.Draw(image)
+                pen.line((cx-11,cy-11,cx+11,cy+11),fill="#1A4178",width=4)
+                pen.line((cx-11,cy+11,cx+11,cy-11),fill="#1A4178",width=4)
+            return image
+        self.enterContext(patch.object(w,"make_backend",return_value=NS(name="synthetic",grab=grab)))
+
     async def test_game_landing_screen_with_login_in_context(self):
         self.fields=[]
+        self.visible_canvas(600,634)
         self.provider.scripts=['note "目标｜请点击游戏界面"\nclick 500 890\n',
                                '500 775','done "已到游戏界面。"\n']
         with patch.object(w.decisions,"game_window",return_value=True):
@@ -446,6 +459,7 @@ class Pipeline(unittest.IsolatedAsyncioTestCase):
 
     async def test_unverified_canvas_does_not_get_game_exception(self):
         self.fields=[]
+        self.visible_canvas(600,634)
         self.provider.scripts=['note "目标｜请点击游戏界面"\nclick 500 890\n','500 775','done "未执行。"\n']
         with patch.object(w.decisions,"game_window",return_value=False):
             j=await self.run_job("进入游戏，停在登录页，不要付款")
@@ -751,6 +765,7 @@ class Pipeline(unittest.IsolatedAsyncioTestCase):
 
     async def test_game_notice_close_with_login_in_context_and_crop(self):
         self.fields=[]
+        self.visible_canvas(276,154)
         self.provider.scripts=['note "目标｜关闭"\nclick 230 220\n','500 500','done "已返回游戏。"\n']
         with patch.object(w.decisions,"game_window",return_value=True):
             job=await self.run_job("关闭游戏公告，回到登录画面，不要付款")

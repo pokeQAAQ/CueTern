@@ -32,10 +32,10 @@ async def run(seed):
         if event=="end":
             replies.append(kw)
     original=w.Planner.query
-    async def bounded(self,messages,images,limit):
+    async def bounded(self,messages,images,limit,**kwargs):
         if images or dialogue.meter.calls>=9:
             raise AssertionError("Text-only benchmark budget reached")
-        return await original(self,messages,images,limit)
+        return await original(self,messages,images,limit,**kwargs)
     with ExitStack() as stack:
         for obj,name,value in (
                 (web_tasks,"Browser",lambda *a,**kw:library),(w,"send",capture),

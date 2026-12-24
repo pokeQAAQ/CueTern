@@ -8,6 +8,7 @@ only cancel the last action. It cannot make it eligible for replay.
 import asyncio
 from dataclasses import dataclass,field
 import re
+import time
 import win32gui
 
 import app_windows
@@ -17,8 +18,8 @@ from freefall.decide.local import risky
 from locator import root_at
 
 
-# Commands are deliberately narrow. Never infer a destination from a pronoun,
-# a contact list, an earlier request or the AI's wording.
+# A destination must be explicit in the active task. Never infer one from
+# a pronoun, a contact list, another task or the AI's wording.
 _ORDER=re.compile(r"(?:请|麻烦你?|帮我|给我|替我|你|直接|现在|先|在|打开|切到|进入|用|到)*")
 _SINGLE=re.compile(r"(?:里面|中|里|的|上)?(?:给|向|在|到|打开|找到|进入|选择)?\s*"
                    r"(?P<item>「[^」]{2,36}」|『[^』]{2,36}』|“[^”]{2,36}”|[\w\u3400-\u9fff .-]{2,36}?)"
@@ -32,14 +33,33 @@ _CHAIN=re.compile(r"[,，;；、]|(?:记得|然后|接着|顺便|说完|并且|�
 _BUTTON={"发送","send"}
 
 
-def literal(source,app):
+def _sentence(source,app):
     if not app or not source or len(source)>260 or goal.PRIVATE.search(source) or goal.forbid_submit(source):
         return None
     left,sep,tail=source.partition(app)
-    if (not sep or not _ORDER.fullmatch(left.replace(" ","")) or
-            _UNCLEAR.search(goal.external_text(source)) or source.count(app)!=1):
+    if not sep or not _ORDER.fullmatch(left.replace(" ","")) or source.count(app)!=1:
         return None
-    m=_SINGLE.fullmatch(tail.strip())
+    tail=tail.strip()
+    m=_SINGLE.fullmatch(tail)
+    if not m:
+        return None
+    # A word can end at the exact point a verb starts: 给 [名称群] [发一个].
+    # Split only at a single, explicit destination. A broadcast verb elsewhere
+    # (including inside the object or instruction following it) remains invalid.
+    ix=m.start("verb")
+    if (tail[ix-1:ix+1]=="群发" and m.end("item")==ix and
+            re.fullmatch(r"(?:里|中|上)?(?:给|向|在|到)\s*",tail[:m.start("item")]) and
+            len(m["item"])>=3 and not re.search(
+                r"群群$|全部|各个|多个|几个|所有|这些|很多|若干|任意|每一?|不同|批量|一个群|所有人|[两三四五六七八九十\d]个群",
+                m["item"])):
+        tail=tail[:ix]+" "+tail[ix:]
+    if _UNCLEAR.search(goal.external_text(left+app+tail)):
+        return None
+    return m
+
+
+def literal(source,app):
+    m=_sentence(source,app)
     if not m:
         return None
     item=m["item"]
@@ -58,6 +78,39 @@ def literal(source,app):
             or risky(body) or any(ord(c)<32 for c in body) or "\u200b" in body):
         return None
     return item,body
+
+
+def planning_text(source,app):
+    """The extra text-only planner needs roles, not a name or message."""
+    if literal(source,app):
+        return "在"+app+"内找到用户指定的唯一对象，核对标题，发送指定原文一次并核实结果"
+    return goal.external_text(source)
+
+
+def revision(flow,utterance):
+    """Replace a not-yet-written body only in the current live, bound task."""
+    session=flow.field_session
+    if (not session or session[2] or flow.effect or flow.pending_write or flow.last_write or
+            not flow.field_stamp or time.monotonic()-flow.field_stamp>90):
+        return ""
+    app,hwnd,_=session
+    before=literal(flow.goal,app)
+    if (not before or hwnd!=win32gui.GetForegroundWindow() or not app_windows.matches(hwnd,app)):
+        return ""
+    m=re.fullmatch(r"(?:改成|改为|我是说|内容改成)?(?:发送|发一?[句条个段]|发)\s*[:：]?\s*(.{1,62})",utterance)
+    if not m:
+        return ""
+    body=m[1]
+    if (body.startswith(("给","个","一下","到","他","她","它","群","来","票","现","布","邮件","图片","文件","照片","送","出去"))
+            or _UNCLEAR.search(utterance) or _CHAIN.search(body) or re.search("通知|改成|原来|刚才|之前|别人|对象|继续",body)):
+        return ""
+    original=_sentence(flow.goal,app)
+    start=flow.goal.partition(app)[0]+app+" "+original.string[:original.start("verb")]
+    current=start+"发送"+body
+    after=literal(current,app)
+    if after and after[0]==before[0] and after[1]!=before[1] and after[1] in {body,body[1:-1]}:
+        return current
+    return ""
 
 
 def same(item,expected):
@@ -91,6 +144,7 @@ class FieldAction:
         else:
             pending=()
             flow.field_session=(job.opened,job.app_window,pending)
+            flow.field_stamp=time.monotonic()
         return cls(job.opened,job.app_window,*args,pending=pending)
 
     def checkpoint(self,job,ticket):

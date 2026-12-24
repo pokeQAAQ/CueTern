@@ -49,6 +49,13 @@ class Contract(IsolatedAsyncioTestCase):
         self.assertTrue(self.action)
 
     def test_explicit_original_words_only(self):
+        raw="打开鹭岛台 给冬日读书群发一个明天见"
+        self.assertEqual(fa.literal(raw,"鹭岛台"),("冬日读书群","明天见"))
+        safe=fa.planning_text(raw,"鹭岛台")
+        self.assertNotIn("读书群",safe)
+        self.assertNotIn("明天见",safe)
+        for item in ("全部群","所有群","三十个群","多个群","各个群","这些群","同事和同学群","所有读书群","群"):
+            self.assertIsNone(fa.literal("打开鹭岛台 给"+item+"发一个明天见","鹭岛台"),item)
         self.assertEqual(fa.literal("给我JK春季读书小组里发一个明早见","JK"),("春季读书小组","明早见"))
         self.assertEqual(fa.literal("在云舟的「北岸组」里发送「Ａ  乙，B」","云舟"),("北岸组","Ａ  乙，B"))
         for raw in ("不要在JK给晚间读书会发送明早见","给我JK他们发一个明早见","在JK给小云和小岛发送明早见",
@@ -58,6 +65,28 @@ class Contract(IsolatedAsyncioTestCase):
                     "在JK给小云发送「上门」然后提交订单","打开JK给北岸组发一个文件","在JK北岸组里发送「密码」",
                     "在JK给小云发送「付款」","在JK给小云发送 https://example.org","把「在JK给小云发送早上好」打出来"):
             self.assertIsNone(fa.literal(raw,"JK"),raw)
+
+    async def test_revision_only_while_original_live_window_was_bound_and_no_write(self):
+        flow=self.job.dialog.work
+        for denial in ("发给新同学","发票怎么办","转发给他","发文件","发送照片","发给别人","重新发送弟弟",
+                       "发一个订单","发我刚才的原文","改成发这是我的密码","发你好然后关掉"):
+            self.assertFalse(fa.revision(flow,denial),denial)
+        self.watch.return_value=731
+        self.assertFalse(fa.revision(flow,"发明早见"))
+        self.watch.return_value=730
+        with patch.object(fa.time,"monotonic",return_value=flow.field_stamp+120):
+            self.assertFalse(fa.revision(flow,"发明早见"))
+        for attr,flag in (("pending_write",True),("last_write",object()),("effect","issued")):
+            with patch.object(flow,attr,flag):
+                self.assertFalse(fa.revision(flow,"发明早见"))
+        self.job.dialog.complete("partial","暂时没有找到输入框")
+        latest=make_job("发明早见",self.job.dialog)
+        self.assertTrue(flow.rejoining)
+        latest.opened,latest.app_window="鹭岛台",730
+        action=fa.FieldAction.bind(latest)
+        self.assertEqual((action.item,action.body),("晚间读书会","明早见"))
+        self.assertTrue(action.current(latest))
+        self.assertFalse(action.receipt)
 
     async def test_missing_duplicate_and_list_names_do_not_bind(self):
         for rows in ([],[self.title,self.title],[dict(self.title,role="ListItem")],

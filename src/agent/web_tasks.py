@@ -42,6 +42,8 @@ class Cursor:
     app_window:int=0
     previous_result:str=""
     observed:int=0
+    page_bound:bool=False
+    outline:object=None
 
     @property
     def pending(self):
@@ -52,10 +54,20 @@ class WebTasks:
     def __init__(self,base,*,headless=False):
         self.browser=Browser(base,headless=headless)
         self.cursor=None
+        self.match=None
 
     async def close(self):
         self.cursor=None
+        if self.match:
+            await self.match.close()
+            self.match=None
         await self.browser.close()
+
+    def _front(self,job):
+        if getattr(self.browser,"headless",False):
+            return True
+        hwnd=self.browser.window()
+        return bool(hwnd and win32gui.GetForegroundWindow() in (hwnd,job.panel))
 
     def select(self,job):
         if not job.live or job.demo or job.point:
@@ -74,6 +86,8 @@ class WebTasks:
             self.cursor=c=None
         if flow.mode in {"continue","retry"}:
             if c:
+                if c.kind=="page" and c.pending and not c.app_window and not self._front(job):
+                    raise PageChanged("刚才的网页已离开前台，未操作其他窗口。")
                 return c
             # A stopped worker can't restore a tab. A user-requested retry of
             # a public search with no forms can safely start with a fresh view.
@@ -98,30 +112,81 @@ class WebTasks:
         if not route:
             self.cursor=None
             return None
-        if (c and route.steps[0].kind=="activate" and (flow.action or
+        if (c and route.steps[0].kind=="activate" and (flow.action or launch.app_request(flow.utterance) or
                 (flow.sequence and flow.sequence.steps[0].action))):
             self.cursor=None
             return None
         # Don't scroll an old private tab when the user is now looking at a
         # different app. Explicit result selections still name this session.
-        if c and route.steps[0].kind in {"activate","find","scroll","plan","link"} and not getattr(browser,"headless",False):
-            hwnd=browser.window()
-            foreground=win32gui.GetForegroundWindow()
-            if not hwnd or foreground not in (hwnd,job.panel):
-                self.cursor=None
-                return None
+        if c and route.steps[0].kind in {"activate","find","scroll","plan","link","title"} and not self._front(job):
+            if c.kind=="page" and (route.steps[0].kind in {"plan","title"} or len(route.steps)>1):
+                raise PageChanged("刚才的网页已离开前台，未操作其他窗口。")
+            self.cursor=None
+            return None
         if c and (route.steps[0].kind not in {"search","board"} or
                   route.steps[0].kind=="board" and c.kind in {"board","search"}):
+            page_bound=c.kind=="page" and not planned
+            if page_bound and route.steps==(web_intent.PAGE_CONTINUE,) and not c.pending:
+                return c
+            if (page_bound and c.pending and len(route.steps)==1 and
+                    (route.steps[0]==web_intent.PAGE_CONTINUE or
+                     web_agent.same_objective(c.route.steps[c.index],route.steps[0]))):
+                # A posted action is still awaiting its receipt. Navigator
+                # observes it before doing anything else. Keep the original
+                # checklist, evidence, selected mode and unfulfilled goals.
+                c.page_bound=True
+                if c.trail:
+                    c.trail.waits=c.trail.repeats=0
+                return c
             return Cursor(flow,route,query=c.query,kind=c.kind,target=c.target,
-                          document=c.document,page=c.page,stamp=c.stamp)
+                          document=c.document,page=c.page,stamp=c.stamp,page_bound=page_bound)
         return Cursor(flow,route)
 
     async def execute(self,job):
-        c=self.select(job)
+        import skirmish
+        if skirmish.requested(job):
+            job.in_match=True
+            if job.dialog.work.mode=="new":
+                if self.match:
+                    await self.match.close()
+                self.match=skirmish.Session(self.browser.base,self.browser.headless)
+                self.cursor=None
+            if not self.match or (self.match.job and self.match.job.dialog.work is not job.dialog.work):
+                return "partial","原对局已不可用，没有自动重开。"
+            def active():
+                if job.kill.stopped or not job.panel or not win32gui.IsWindow(job.panel):
+                    raise asyncio.CancelledError
+            monitor=None
+            try:
+                active()
+                if not job.by_call:
+                    monitor=UserInputMonitor(job.kill,on_kill=lambda:job.loop.call_soon_threadsafe(
+                        job.abort,"stopped","已通过双击 Esc 停止。")).start()
+                    if monitor.error:
+                        return "paused","无法接收紧急停止按键，已暂停。"
+                return await self.match.run(job,active)
+            except WebError as exc:
+                return "partial",str(exc)
+            finally:
+                if monitor:
+                    monitor.stop()
+        try:
+            c=self.select(job)
+        except PageChanged as exc:
+            self.cursor=None
+            return "partial",str(exc)
         if not c:
             return None
         if not c.pending:
             return "done",c.receipt
+        outline=getattr(job,"strategy",None)
+        if outline and getattr(outline,"scope","")=="web" and outline.route==c.route:
+            c.outline=outline
+        elif not outline and c.outline:
+            # Work.begin clears the old strategy for a new utterance. Restore
+            # its verified title and conditions only on this same live cursor.
+            job.strategy=c.outline
+            job.caption=job.dialog.caption=c.outline.title
         def check():
             if job.kill.stopped or not job.panel or not win32gui.IsWindow(job.panel):
                 raise asyncio.CancelledError
@@ -148,10 +213,11 @@ class WebTasks:
                 if hwnd:
                     job.focus_target(hwnd)
             else:
-                if (not c.inflight and not (c.trail and c.trail.pending)
-                        and c.document and c.document!=(await self.browser.frame()).get("loaderId")):
-                    self.cursor=None
-                    return "partial","页面已经切换，之前的位置不再适用。"
+                if not c.inflight and not (c.trail and c.trail.pending) and c.document:
+                    frame=await self.browser.frame()
+                    if (c.document!=frame.get("loaderId") or
+                            c.kind=="page" and c.page and frame.get("url",c.page.url)!=c.page.url):
+                        raise PageChanged("页面已经切换，之前的位置不再适用。")
                 if not c.app_window:
                     await self.browser.call("Page.bringToFront")
             check()

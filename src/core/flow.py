@@ -128,6 +128,9 @@ class Work:
         self.strategy=None
         self.planning=None
         self.field_session=None
+        self.field_stamp=0
+        self.pending_write=None
+        self.last_write=None
         self.rejoining=False
         self.effect=""
         self.effect_view=None
@@ -155,6 +158,16 @@ class Work:
         recovery=self.recovery
         self.utterance=incoming
         self.mode=command(incoming) if incoming else "continue"
+        if (self.field_session and not self.mode and incoming and dialog.live and msg.get("live") is True
+                and status in {"partial","paused","unverified"} and not dialog.restored
+                and not msg.get("point") and not self.local_choice and not dialog.after_stop):
+            import field_action
+            if updated:=field_action.revision(self,incoming):
+                self.goal=updated
+                self.mode="continue"
+                self.recovery=Recovery()
+                recovery=self.recovery
+                self.click_guard=None
         self.rejoining=(self.mode in {"continue","retry"} and status in {"paused","partial","unverified","error","limit"}
                         and not dialog.restored and not msg.get("point") and dialog.live and msg.get("live") is True)
         if not self.rejoining:
@@ -225,9 +238,12 @@ class Work:
                 r"(?:你自己|请|帮我|你|先|直接|把它)*(?:开机|启动|打开|开|开起来)(?:吧|啊|它|一下)*",key(incoming)):
             request=parse("打开MuMu模拟器")
         self.mode="new"
+        self.field_stamp=0
         self.strategy=None
         self.planning=None
         self.field_session=None
+        self.pending_write=None
+        self.last_write=None
         self.rejoining=False
         self.effect=""
         self.effect_view=None
@@ -271,6 +287,9 @@ class Work:
         self.android=bool(self.action and self.action.kind in {"android","focus","emu_status","emu_close"})
         # A restored goal never supplies a fresh close instruction.
         self.close_requested=False
+        if obj.get("unverified_input") is True:
+            # A restart cannot recover a field identity or an editing capability.
+            self.pending_write=True
         if obj.get("sequence") is not None and dialog.live:
             from sequence import compile_steps
             seq=compile_steps(self.goal,spoken=bool(obj.get("spoken_goal")))

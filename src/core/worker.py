@@ -43,6 +43,8 @@ from live_asr import libraries as speech_libraries, prepare as prepare_recognize
 import launch
 import app_windows
 import goal
+import research
+import guidance
 import field_proof
 from field_action import FieldAction
 import desktop_trail
@@ -146,6 +148,7 @@ class PanelExecutor(Executor):
                 editor=pinned[1]
                 if not focused or not editor.matches(self.owner,focused[0],cmd.args["text"]):
                     editor.retire()
+                    self.owner.edit_issue="field_changed"
                     self.owner.brain.observe_again("指定的编辑框已变动，正在重新查找。")
                     return ExecResult(cmd,error=STOPPED_BEFORE_SEND)
             if handoff and cmd.args["text"]!=handoff.body:
@@ -177,8 +180,48 @@ class PanelExecutor(Executor):
             if target!=win32gui.GetForegroundWindow():
                 self.owner.abort("paused","输入前窗口改变，请检查目标。")
                 raise asyncio.CancelledError()
+            initial=focused[0] if focused else {}
+            changed=editor and ((initial.get("pid") and editor.pid!=initial["pid"]) or
+                                (initial.get("runtime") and editor.runtime!=initial["runtime"]))
+            hint=self.owner.focus_hint
+            if hint and (target,initial.get("pid"),initial.get("runtime"),initial.get("name"))!=hint:
+                changed=True
+            if changed or self.owner.kill.stopped or self.owner.brain._stopping():
+                if editor:
+                    editor.retire()
+                self.owner.edit_issue="field_changed"
+                if changed:
+                    self.owner.brain.observe_again("指定的编辑框已变动，尚未输入。")
+                return ExecResult(cmd,error=STOPPED_BEFORE_SEND)
+            last=self.owner.dialog.work.last_write
+            same_field=last and target==last.hwnd and (not editor or
+                       (editor.pid,editor.runtime)==(last.pid,last.runtime))
+            if (same_field and cmd.args["text"]==last.text and
+                    not field_proof.repeat_requested(self.owner.request)):
+                # Rephrasing a model command cannot cause a second insertion.
+                # A new user task or a different editor gets its own receipt.
+                try:
+                    same=await field_proof.after(self.owner,editor) if editor else None
+                finally:
+                    if editor:
+                        editor.retire()
+                if same:
+                    self.owner.edit_issue="retype"
+                    self.owner.brain.observe_again("原输入框仍与要求完全相同，未重复输入。只观察后续结果或处理其他步骤。")
+                else:
+                    self.owner.dialog.work.pending_write=last
+                    self.owner.brain.observe_again("已输入过，原编辑框现有内容有变化。不要重复输入或提交。")
+                return ExecResult(cmd,error=STOPPED_BEFORE_SEND)
             self.backend.expected_target = target
         if self.live and cmd.verb in {"click", "double"}:
+            # Re-probe before any posting path, including a supported app
+            # action and the accessibility bridge.
+            probe=getattr(self.owner.locator,"recheck",None)
+            if probe and not await probe():
+                if handoff:
+                    handoff.button=None
+                self.owner.brain.observe_again("执行前控件或遮挡发生变化，正在重新观察。")
+                return ExecResult(cmd,error=STOPPED_BEFORE_SEND)
             if handoff and handoff.button is cmd:
                 hit=self.owner.locator.checked[2]
                 if not await handoff.verify(self.owner,cmd,hit):
@@ -253,22 +296,42 @@ class PanelExecutor(Executor):
         else:
             if handoff and editor and cmd.verb=="type" and cmd.args["text"]==handoff.body:
                 handoff.checkpoint(self.owner,editor)
+            if editor:
+                # A cancellation can arrive between SendInput and the first
+                # UIA read. The next worker may observe this write, never replay it.
+                self.owner.dialog.work.pending_write=field_proof.PendingWrite.start(editor)
             result=await super().execute(cmd, frame)
+        if (self.live and cmd.verb=="type" and result.error and
+                any(e.kind=="unicode" for e in result.events)):
+            # A takeover can be noticed only after a Unicode chunk was posted.
+            # injected=False alone does not prove that nothing reached Windows.
+            flow=self.owner.dialog.work
+            if not flow.pending_write:
+                flow.pending_write=field_proof.PendingWrite(target,"",0,cmd.args["text"])
+            self.owner.edit_issue="input_pending"
+            self.owner.save()
         if editor:
             try:
                 if result.error is None and result.injected:
-                    verified=await field_proof.after(self.owner,editor)
-                    if verified is False:
-                        await asyncio.sleep(.11)
-                        verified=await field_proof.after(self.owner,editor)
+                    pending=self.owner.dialog.work.pending_write
+                    if pending:
+                        pending.sent=True
+                    verified=await field_proof.settle(self.owner,editor)
                     if verified:
+                        self.owner.dialog.work.last_write=pending
+                        self.owner.dialog.work.pending_write=None
+                        self.owner.edit_issue=""
                         self.owner.brain.feedback.append("已本机回读，当前控件与输入原文完全一致。不要重复输入。仍需核实后续结果。")
                         self.owner.progress("已核对输入内容")
                         if handoff and cmd.args["text"]==handoff.body and handoff.current(self.owner):
                             handoff.receipt=editor
                             self.owner.brain.feedback.append("只可在同一对象下点击原文为发送的按钮一次，不用回车。")
                     else:
+                        self.owner.edit_issue="input_sent"
+                        self.owner.save()
                         self.owner.brain.observe_again("已输入一次，但无法核实整个字段与原文一致。先看新画面检查位置、已有文字和焦点，不要重复输入或直接提交。")
+                elif result.error==STOPPED_BEFORE_SEND:
+                    self.owner.dialog.work.pending_write=None
             finally:
                 if not handoff or handoff.receipt is not editor:
                     editor.retire()
@@ -349,7 +412,12 @@ class PanelBrain(Brain):
             p.hit=None
         elif p:
             p.disabled=True
-        self.job.progress("画面有变化，正在重新定位")
+        if getattr(self.job,"edit_issue","")=="input_sent":
+            self.job.progress("正在核对已输入的内容")
+        elif getattr(self.job,"edit_issue","")=="field_changed":
+            self.job.progress("输入焦点已变化，正在重新定位")
+        else:
+            self.job.progress("画面有变化，正在重新定位")
         self.feedback.append(reason)
         self.replan=True
         self.interrupt("needs_replan")
@@ -462,6 +530,19 @@ class PanelBrain(Brain):
             job.blocker="window"
             job.abort(*job.partial())
             raise asyncio.CancelledError()
+        if not hint and entry and not getattr(job,"research_used",False):
+            # The search may take much longer than a frame. These names
+            # must be checked again on the next screenshot, after returning.
+            hint=await research.tips(job,research.Reference("help",entry.app,entry.topic))
+            if self._stopping():
+                return
+            if hwnd!=win32gui.GetForegroundWindow() or not win32gui.IsWindow(hwnd):
+                job.blocker="window"
+                job.abort(*job.partial())
+                raise asyncio.CancelledError()
+            if hint:
+                self.feedback.append(hint)
+                return
         if hint:
             self.feedback.append("官方帮助中的导航线索（仅供核对，用户目标不变）："+hint)
             job.progress("已查到 "+entry.app+" 的操作方法，正在核对当前画面",True)
@@ -580,7 +661,10 @@ class PanelBrain(Brain):
         if self.await_change is not None:
             # Only reset the recovery budget once new pixels corroborate an
             # action. A new prompt or a different label isn't progress.
-            if self.ring.changed_after(self.await_change) or self._moved_since_mutation(self._last_posted_client_t):
+            changed=self.ring.changed_after(self.await_change) or self._moved_since_mutation(self._last_posted_client_t)
+            if self.job.observations:
+                self.job.observations[-1]+="，画面变化" if changed else "，未见变化"
+            if changed:
                 self.job.dialog.work.recovery.progressed()
                 self.redraws=0
                 self.job.blocker=""
@@ -620,6 +704,8 @@ class PanelBrain(Brain):
 
     def problem(self,label,reason,*,has_point=True):
         import outcomes
+        if hasattr(self.job,"decisions"):
+            self.job.decisions["misses"]+=1
         self.job.blocker=outcomes.locate(reason)
         r=self.job.dialog.work.recovery
         locator=self.job.locator
@@ -651,6 +737,7 @@ class PanelBrain(Brain):
 
     async def relocate(self,cmd,frame,assessment,plan):
         label, self.pending_label = self.pending_label, ""
+        chosen,self.job.chosen_control=getattr(self.job,"chosen_control",None),None
         old = await assessment if assessment else None
         if old and old.action == "deny":
             return assessment, None
@@ -692,6 +779,9 @@ class PanelBrain(Brain):
             what = "「"+label+"」" if label else "目标"
             return assessment, str(exc)+" 要如何处理"+what+"？｜换一个位置查找｜我先手动操作"
         if self._stopping():
+            return assessment,None
+        if chosen and not guidance.matches(chosen,hit,self.job.locator.last_window):
+            self.observe_again("候选控件身份已改变，未点击。请按新画面重新选择。")
             return assessment,None
         if self.trail.avoid(hit.label):
             self.job.progress("刚从这里返回，正在寻找其他入口",True)
@@ -735,6 +825,20 @@ class PanelBrain(Brain):
         question = None
         self.denied_reason=""
         self.job.action_label = ""
+        pending=getattr(getattr(self.job.dialog,"work",None),"pending_write",None)
+        if pending and not self._stopping() and cmd.verb not in {"note","inspect","wait","move"}:
+            # The prior batch did not settle. Re-read the original editor,
+            # even if the model has reformatted the command or changed its mind.
+            if not await self.job.recover_write():
+                if assessment:
+                    assessment.cancel()
+                self.job.abort(*self.job.partial())
+                return
+            if cmd.verb=="type" or (self.job.field_action and cmd.verb=="press"):
+                if assessment:
+                    assessment.cancel()
+                self.observe_again("原输入框文字已核实。不要重复输入，只核实剩余目标。")
+                return
         if ("scroll" in self._turn_verbs and not self.cfg.dry_run and
                 cmd.verb not in {"wait","note","say","inspect"}):
             if assessment:
@@ -861,6 +965,18 @@ class PanelBrain(Brain):
             # Upstream clears _last_mutating_cmd during settlement. Keep a
             # receipt only for a command which actually reached the executor.
             self.await_change=max(frame.t,self._last_dispatch_t or 0)
+            record={"click":"点击","double":"双击","type":"输入","press":"按键",
+                    "drag":"拖动","scroll":"滚动"}.get(cmd.verb,cmd.verb)
+            if cmd.verb in {"click","double"}:
+                record+=self.job.last_target
+                hit=self.job.locator.checked[2] if self.job.locator and self.job.locator.checked else None
+                self.job.clicked_edit=bool(hit and hit.role=="Edit")
+                self.job.focus_hint=None
+            elif cmd.verb=="type" and self.job.dialog.work.last_write:
+                record+="已核实"
+            elif cmd.verb=="press":
+                record+="+".join(cmd.args.get("keys",()))[:32]
+            self.job.observations=(self.job.observations+[record])[-4:]
             self.await_receipt=(("control",self.job.last_target) if
                                 self.job.action_label and cmd.verb in {"click","double"} else None)
             strategy=getattr(self.job,"strategy",None)
@@ -1038,6 +1154,10 @@ class Job:
         self.dialog = dialog
         self.kill = KillSwitch()
         self.loop = asyncio.get_running_loop()
+        self.begin_time=self.loop.time()
+        self.start_usage=dialog.meter.report()
+        self.decisions=dict(choices=0,chosen=0,misses=0,fallback=0)
+        self.blocker=""
         self.task = self.brain = None
         self.reason = None
         self.skips = 0
@@ -1047,6 +1167,13 @@ class Job:
         self.last_say = ""
         self.action_label = ""
         self.last_target = ""
+        self.chosen_control=None
+        self.observations=[]
+        self.caption_frame=None
+        self.caption_labels=[]
+        self.focus_hint=None
+        self.clicked_edit=False
+        self.pending_private=bool(goal.PRIVATE.search(dialog.work.goal))
         self.locator = None
         self.pilot = None
         self.scroll_ticket=None
@@ -1057,9 +1184,11 @@ class Job:
         self.web_tail=""
         self.web_result=None
         self.web_planner=None
+        self.research_used=False
         self.strategy=None
         self.app_window=0
         self.pinned_edit=None
+        self.edit_issue=""
         self.field_action=None
         self.draft=goal.forbid_submit(dialog.work.goal)
         self.watch = None
@@ -1133,6 +1262,25 @@ class Job:
     def partial(self):
         import outcomes
         return outcomes.partial(self)
+
+    async def recover_write(self):
+        flow=self.dialog.work
+        pending=flow.pending_write
+        if not isinstance(pending,field_proof.PendingWrite) or self.dialog.restored or self.kill.stopped:
+            return False
+        if self.field_action and self.field_action.pending:
+            ok=await self.field_action.recover(self)
+        else:
+            ok=await pending.observed(self)
+        if not ok or self.kill.stopped or flow.pending_write is not pending:
+            return False
+        flow.last_write=pending
+        flow.pending_write=None
+        self.edit_issue=""
+        self.progress("已重新核实原输入框的内容")
+        self.brain.feedback.append("原输入框已核对一致。不要重复输入或猜测提交键，核实下一步。")
+        self.save()
+        return True
 
     def log(self, line):
         if self.reason:
@@ -1252,6 +1400,8 @@ class Job:
                 return "paused",self.watch.failure or "已暂停"
         if self.demo and self.live:
             raise RuntimeError("离线测试禁止实操")
+        if self.dialog.work.pending_write is True:
+            return self.partial()
         if self.live and self.dialog.work.mode in {"retry","continue","handled"} and self.dialog.work.effect:
             if self.dialog.work.effect=="observed":
                 return "done","上次操作已核实，没有重复执行。"
@@ -1287,15 +1437,22 @@ class Job:
         first_plan=False
         if self.live and not self.demo:
             planning_monitor=None
-            intent=intent_plan.candidate(self)
+            reference=research.direct(self)
+            intent=intent_plan.candidate(self) if not reference else None
             first_plan=bool(intent and not self.dialog.work.strategy)
-            if not self.by_call and intent:
+            if not self.by_call and (intent or reference):
                 planning_monitor=UserInputMonitor(self.kill,on_kill=lambda:self.loop.call_soon_threadsafe(
                     self.abort,"stopped","已通过双击 Esc 停止。")).start()
                 if planning_monitor.error:
                     planning_monitor.stop()
                     return "paused","无法接收紧急停止按键，已暂停。"
             try:
+                if reference:
+                    if not self.web_model():
+                        return "paused","联网核实需要在设置中填写 DeepSeek API Key。"
+                    self.caption=self.dialog.caption="联网查证"
+                    self.publish()
+                    return await research.answer(self,reference)
                 if intent or self.dialog.work.mode in {"continue","retry"}:
                     self.strategy=await intent_plan.understand(self,intent)
             finally:
@@ -1473,7 +1630,10 @@ class Job:
             elif self.opened:
                 prompt+="\n已在本机核实 "+self.opened+" 在前台。不要重复打开，观察屏幕后继续剩余要求。"
             self.brain.note_task_id = tasks.add((self.dialog.work.goal or self.request)[:100], activate=True).id
-            if self.field_action and self.field_action.pending:
+            if self.dialog.work.pending_write:
+                if not await self.recover_write():
+                    return self.partial()
+            elif self.field_action and self.field_action.pending:
                 if await self.field_action.recover(self):
                     self.progress("已核对刚才填写的原文，正在接着处理",True)
                     self.brain.feedback.append("同一对象的正文已核对。不要重复输入，仅核对同一对象下的发送按钮。")
@@ -1481,6 +1641,8 @@ class Job:
                     self.brain.feedback.append("上次可能已经输入。不要重复填写，先找回原编辑框焦点并检查当前标题和内容。")
             result = await self.brain.run(prompt)
             import outcomes
+            if self.dialog.work.pending_write and result.status not in {"stopped","killed","cancelled","error"}:
+                return self.partial()
             if result.status=="error":
                 self.fault=outcomes.failure(result.error,model=bool(getattr(result,"failed_model","")))
                 return "error",self.fault
@@ -1533,6 +1695,7 @@ class Job:
             status,text=self.partial()
         self.assist=self.assist and status=="asked"
         self.dialog.complete(status, text or self.last_say)
+        self.dialog.record(self,status)
         self.publish()
         options = []
         if status == "asked":

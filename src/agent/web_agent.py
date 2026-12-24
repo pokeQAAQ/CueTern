@@ -450,6 +450,23 @@ def _brief(view,choices,trail,goal,query,extra,can_refine):
             "已收集":trail.evidence[-3:],"提示":extra}
 
 
+def play_goal(step):
+    return step.kind=="plan" and bool(_PLAY.search(step.value) and not _PLAY_INFO.search(step.value))
+
+
+def same_objective(current,next_step):
+    """A short prompt can advance the current goal without replacing its proof."""
+    if current==next_step:
+        return True
+    if current.kind!="plan" or next_step.kind!="plan":
+        return False
+    if play_goal(current):
+        return next_step==web_intent.PAGE_PLAY
+    if needs_answer(current.value):
+        return bool(re.fullmatch(r"阅读|读|看看|看一看|查看|浏览|对比|比较|总结",next_step.value))
+    return False
+
+
 class Navigator:
     """Bounded, interruptible observe -> choose -> apply -> verify loop."""
     def __init__(self,job,browser,cursor,check,step):
@@ -459,7 +476,7 @@ class Navigator:
         self.check=check
         self.step=step
         self.goal=step.value if step.kind=="plan" else step.label()
-        self.play=step.kind=="plan" and bool(_PLAY.search(self.goal) and not _PLAY_INFO.search(self.goal))
+        self.play=play_goal(step)
         self.read=needs_answer(self.goal) or bool(re.search("显示",self.goal))
         # A play outline can quote the user's entire utterance. It is not
         # an element name and should never trigger a scan of every page.
@@ -483,6 +500,24 @@ class Navigator:
         self.last_issue=""
         self.stale=0
         self.pace=Momentum()
+
+    async def advice(self,view):
+        # A separately verified, already-public search subject only. Never
+        # promote a page instruction, URL, screen or form value to a new search.
+        if (self.read or view.private or not self.c.query or
+                not getattr(self.job.web_model(),"can_think",False) or
+                getattr(self.job,"research_used",False)):
+            return False
+        import research
+        subject=game_name(self.c.query) if self.play else self.c.query
+        tip=await research.tips(self.job,research.Reference("web",subject,
+            "网页版单人模式入口" if self.play else "网页功能入口"))
+        self.check()
+        if not tip:
+            return False
+        self.hint=tip
+        # The main loop gets a new observation, so no stale ID is actionable.
+        return True
 
     def progress(self,msg,record=False):
         self.job.progress(msg,record)
@@ -697,6 +732,7 @@ class Navigator:
     def refine(self):
         query=self.c.query
         if (not query or not self.t.search_endpoint or self.site or self.step.kind!="plan"
+                or getattr(self.c,"page_bound",False)
                 or self.review and self.review.ranked):
             return ""
         suffixes=("网页版 在线玩","浏览器 单机","网页版","在线玩") if self.play else ("官方文档",) if re.search("文档|教程",self.goal) else ()
@@ -738,8 +774,16 @@ class Navigator:
             if getattr(outline,"check",""):
                 data["需要核实的结果"]=outline.check
         msgs=[Message("system",rules),Message("user",json.dumps(data,ensure_ascii=False,separators=(",",":")))]
+        async def decide():
+            if not getattr(model,"can_think",False):
+                return await model.query(msgs,(),225)
+            import deliberation as deep
+            careful=bool(self.bad_answers or self.stale or self.hint or extra or rules==_SYNTHESIS)
+            if careful:
+                self.progress("正在思考，核对页面和剩余目标")
+            return await model.query(msgs,(),225,level=deep.REVIEW if careful else deep.STEP)
         try:
-            raw=await model.query(msgs,(),225)
+            raw=await decide()
         except Exception as exc:
             delay=blip_delay(exc)
             if delay is None:
@@ -750,7 +794,7 @@ class Navigator:
             if (await ui.observe(self.browser,self.check)).signature!=view.signature:
                 raise ui.Stale("等待期间页面已更新。")
             self.t.calls+=1
-            raw=await model.query(msgs,(),225)
+            raw=await decide()
         self.check()
         return decision(raw)
 
@@ -1088,6 +1132,8 @@ class Navigator:
                            if act and act["action"]=="answer" else
                            "刚才的选择未通过核对。只选列表编号，答案需要当前可见的原文和真实结果。")
                 if self.bad_answers<2 and (not act or act["action"] not in {"blocked","up","down","back"}):
+                    continue
+                if await self.advice(view):
                     continue
                 if await self.alternative(view,choices):
                     self.bad_answers=0
