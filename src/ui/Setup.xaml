@@ -58,7 +58,7 @@
   </StackPanel>
   <DockPanel Grid.Row="3" LastChildFill="False">
    <Button x:Name="Continue" DockPanel.Dock="Right" Content="安装 CueTern" IsDefault="True" Background="#006CE6" Foreground="White" MinWidth="128" Height="38"/>
-   <TextBlock Text="0.5.0  ·  Windows x64" VerticalAlignment="Center" Foreground="#647089" FontSize="12"/>
+   <TextBlock Text="0.5.1  ·  Windows x64" VerticalAlignment="Center" Foreground="#647089" FontSize="12"/>
   </DockPanel>
  </Grid>
  </Border>

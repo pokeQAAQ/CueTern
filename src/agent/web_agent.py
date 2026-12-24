@@ -16,6 +16,7 @@ from freefall.types import Message
 from freefall.redact import redact
 from freefall.providers.base import blip_delay
 import web_intent
+import surface
 import web_pages as pages
 import web_view as ui
 from search_entry import needs_answer
@@ -299,6 +300,16 @@ def play_obstacle(view):
     return ""
 
 
+def solo_surface(view,trail,query):
+    """A bounded transition to visual control, never evidence of completion."""
+    if (not trail.advances or trail.solo_host!=view.host or view.private or
+            not on_target(view,query,trail.alias) or obstacle(view) or play_obstacle(view)
+            or _MATCHMAKING.search(landing_text(view))):
+        return False
+    controls=[c for c in view.controls if not c.href and c.kind in {"button","tab"}]
+    return bool((view.canvas or controls) and not any(ui._FORBIDDEN.search(c.label) for c in controls))
+
+
 def active_game(view,trail):
     # A game name, canvas, "start" link or launch animation alone proves nothing.
     if (not view.canvas or view.private or not trail.advances or not trail.solo_host
@@ -361,8 +372,8 @@ def _outcome(goal,read,play,view,trail,act):
         return None
     if play:
         # An ad, guide or start-button caption is not a game result.
-        if _WIN.search(goal):
-            return None  # A win needs a domain verifier, e.g. mine_web.
+        if _WIN.search(goal) or surface.after_entry(goal):
+            return None
         status=active_game(view,trail)
         if not status or normal(quote)!=normal(status):
             return None
@@ -477,6 +488,14 @@ class Navigator:
         self.step=step
         self.goal=step.value if step.kind=="plan" else step.label()
         self.play=play_goal(step)
+        self.tail=""
+        # A short spoken continuation can refer to a longer goal already
+        # attached to this exact tab. Keep the outstanding actions intact.
+        request=getattr(job,"request","")
+        self.original=surface.play_request(self.goal) if self.play else self.goal
+        if (self.play and request and request not in self.goal and surface.after_entry(request)):
+            self.original+="。当前补充要求为「"+request+"」"
+        self.follow_play=self.play and bool(_WIN.search(self.goal) or surface.after_entry(self.original))
         self.read=needs_answer(self.goal) or bool(re.search("显示",self.goal))
         # A play outline can quote the user's entire utterance. It is not
         # an element name and should never trigger a scan of every page.
@@ -1058,11 +1077,19 @@ class Navigator:
                         if status:
                             self.stage("playing")
                             self.progress("已核实单人对局 · "+text(status,30),True)
-                            if _WIN.search(self.goal):
-                                # The visible game is only an intermediate result.
-                                # Leave any remaining visual task to the same window.
+                            if self.follow_play:
+                                self.tail="已核实开局，保留当前对局，继续完成其余要求。任务为"+self.original
                                 return None
                             return "done","已进入单人游戏，页面显示「"+text(status,50)+"」。"
+                        if (solo_surface(view,t,self.c.query) and
+                                not any(_MODE.fullmatch(c.label) for c in view.controls) and
+                                (surface.needs_setup(self.original) or not choices and not view.canvas)):
+                            # A visible solo menu may have no standard "start"
+                            # label. Verify settings before the first round.
+                            self.stage("entered")
+                            self.progress("已进入单人页面，正在核对当前选项")
+                            self.tail="已进入单人页面，先核对当前设置和进度，继续处理任务。任务为"+self.original
+                            return None
                     if not choices:
                         # Never give the ordinary desktop path an unverified
                         # game, account or download screen.

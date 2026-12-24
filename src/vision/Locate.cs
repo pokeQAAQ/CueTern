@@ -52,6 +52,24 @@ class Locate {
         }
         return false;
     }
+    // Only expose discrete switch/selection state for a control already
+    // matched by name or under the pointer. Never read its value or text.
+    static string Mark(AutomationElement node,ControlType type){
+        try{
+            if(type==ControlType.CheckBox || type==ControlType.Button || type==ControlType.MenuItem){
+                var toggle=node.GetCurrentPropertyValue(TogglePattern.ToggleStateProperty,true);
+                if(toggle is ToggleState){
+                    var value=(ToggleState)toggle;
+                    return value==ToggleState.On?"on":value==ToggleState.Off?"off":"mixed";
+                }
+            }
+            if(type==ControlType.RadioButton || type==ControlType.TabItem || type==ControlType.ListItem){
+                var selected=node.GetCurrentPropertyValue(SelectionItemPattern.IsSelectedProperty,true);
+                if(selected is bool)return (bool)selected?"selected":"unselected";
+            }
+        }catch(ElementNotAvailableException){}catch(InvalidOperationException){}catch(COMException){}
+        return "";
+    }
     static List<object> Probe(int x,int y,bool focus){
         var items=new List<object>();
         var node=focus?AutomationElement.FocusedElement:AutomationElement.FromPoint(new Point(x,y));
@@ -68,7 +86,7 @@ class Locate {
                 bool toolbar=focus && !secure && (type=="Edit" || type=="ComboBox") && InBrowserToolbar(node,GetForegroundWindow());
                 items.Add(new{role=type,name=label,aid=secure?"":el.AutomationId,enabled=el.IsEnabled,secure=secure,toolbar=toolbar,pid=el.ProcessId,
                               runtime=!secure && (!focus || el.HasKeyboardFocus)?RuntimeKey(node):"",
-                              searchRole=focus && !secure && SearchRole(node),
+                              searchRole=focus && !secure && SearchRole(node),state=secure?"":Mark(node,el.ControlType),
                               x=rect.X,y=rect.Y,w=rect.Width,h=rect.Height});
                 if(focus || secure)break;
             }
@@ -136,7 +154,7 @@ class Locate {
                 var name=e.Name??"";
                 var aid=e.AutomationId??"";
                 result.Add(new{role=e.ControlType.ProgrammaticName.Replace("ControlType.",""),
-                    pid=e.ProcessId,runtime=RuntimeKey(n),
+                    pid=e.ProcessId,runtime=RuntimeKey(n),state=Mark(n,e.ControlType),
                     name=name.Length<=96?name:"",aid=aid.Length<=96?aid:"",secure=false,
                     proof=proof && topLevel,enabled=e.IsEnabled,x=rect.X,y=rect.Y,w=rect.Width,h=rect.Height});
             }catch(ElementNotAvailableException){}

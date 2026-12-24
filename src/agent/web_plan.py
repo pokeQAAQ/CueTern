@@ -2,6 +2,7 @@
 from dataclasses import replace
 import re
 import goal
+import surface
 from goal import Outline,compact,safe_steps as _safe_task_steps
 from pace import shorten
 from search_entry import safe_search_query,work_start,needs_answer
@@ -159,6 +160,8 @@ def build(raw,obj,existing,prior="",*,owned=True):
         if _NO_INSTALL.search(raw):
             target+="，排除需要下载、安装或登录的选项"
         phases=_phases(advice,action)
+        if not win and surface.after_entry(raw):
+            phases+=("按要求继续操作并核实结果",)
         steps=(web.Step("plan",target+"。用户原始要求为「"+original_goal+"」",phases=phases),)
         if existing and len(existing.steps)>1 and existing.steps[1].kind in {"open","official","link"}:
             # An explicit search rank belongs to the original results, never

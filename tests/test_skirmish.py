@@ -11,7 +11,7 @@ from web_session import WebError,PageChanged
 
 REQUEST="联网搜索红警2网页版，选择单人遭遇战，自己打赢一局"
 POLICY=dict(base=["power","mine","barracks","factory"],miners=4,tanks=12,troops=6,
-            wave=6,mode="rush",focus="production")
+            wave=6,mode="rush",focus="production",force="armor")
 
 
 def unit(ident,name,x=32,y=39,kind=7):
@@ -71,7 +71,7 @@ class Scope(unittest.TestCase):
 class Planning(unittest.TestCase):
     def test_policy_is_data(self):
         self.assertTrue(tactics.parse(json.dumps(POLICY)))
-        for bad in (dict(mode="run()"),dict(extra="move"),dict(base=["power"]*6),
+        for bad in (dict(mode="run()"),dict(extra="move"),dict(base=["power"]*6),dict(force="V3"),
                     dict(miners=1),dict(troops=True),dict(wave=20),dict(tanks=4),dict(focus=[])):
             self.assertIsNone(tactics.parse(json.dumps({**POLICY,**bad})))
         self.assertIsNone(tactics.parse('{"wave":6,'+json.dumps(POLICY)[1:]))
@@ -95,6 +95,109 @@ class Planning(unittest.TestCase):
         c.update(tick(240,3))
         self.assertFalse(list(c.combat()))
         self.assertEqual(c.waves,1)
+
+    def test_tech_tree_uses_only_available_buildings_and_power(self):
+        for radar in ("AMRADR","GAAIRC","NARADR"):
+            with self.subTest(radar=radar):
+                c=commander()
+                c.directive=tactics.parse(json.dumps(dict(POLICY,force="siege")))
+                state=tick(350,2)
+                state["us"].extend([unit(1,"CMIN"),unit(2,"CMIN")])
+                state["rules"].update({radar:dict(type=2,power=-40,cost=1000),
+                                       "GAPOWR":dict(type=2,power=200)})
+                state["pools"]={"0":[radar,"GAPOWR"]}
+                state["queues"]=[dict(type=0,status=0,size=0)]
+                state["power"]={"drain":90,"total":100}
+                c.update(state)
+                self.assertEqual(c.tech_step(),radar)
+                self.assertEqual(list(c.production())[0]["name"],"GAPOWR")
+                state.update(tick=380,power=dict(drain=90,total=300))
+                c.update(state)
+                self.assertEqual(list(c.production())[0]["name"],radar)
+                state["us"].append(unit(9,radar,kind=2))
+                c.update(state)
+                self.assertIsNone(c.tech_step())
+                if radar!="NARADR":
+                    state["pools"]["0"].append("GATECH")
+                    state["rules"]["GATECH"]=dict(type=2,power=-100,cost=2000)
+                    c.update(state)
+                    self.assertEqual(c.tech_step(),"GATECH")
+
+    def test_choose_actual_range_and_keep_an_escort(self):
+        for name in ("V3","SREF"):
+            c=commander()
+            c.directive=tactics.parse(json.dumps(dict(POLICY,force="siege")))
+            state=tick(800,1)
+            state["rules"]["MTNK"].update(range=5,cost=700)
+            state["rules"][name]=dict(type=7,gun=True,cost=1200,range=10)
+            state["pools"]={"3":["MTNK",name]}
+            c.update(state)
+            self.assertEqual(c.vehicle("MTNK"),"MTNK")
+            state["us"].append(unit(51,"MTNK"))
+            c.update(state)
+            self.assertEqual(c.vehicle("MTNK"),name)
+            self.assertEqual(c.report()["生产选项"][name],[1200,10])
+            state["rules"][name]["range"]=4
+            c.update(state)
+            self.assertEqual(c.vehicle("MTNK"),"MTNK")
+            state["rules"][name]["range"]=10
+            state["pools"]={"3":["MTNK"]}
+            c.update(state)
+            self.assertEqual(c.vehicle("MTNK"),"MTNK")
+
+    def test_artillery_stays_on_known_structures(self):
+        c=commander()
+        state=tick(200,6)
+        state["rules"]["SREF"]=dict(type=7,gun=True,range=10)
+        gun=unit(80,"SREF",65,74)
+        state["us"].append(gun)
+        state["seen"]=[unit(1,"GAWEAP",70,80,2),unit(4,"MTNK",36,43)]
+        gun["shots"]=[1]
+        state["us"][2]["shots"]=[4]
+        c.update(state)
+        orders=list(c.combat())
+        self.assertEqual(next(o["target"] for o in orders if 80 in o["ids"]),1)
+        self.assertEqual(next(o["target"] for o in orders if 60 in o["ids"]),4)
+
+    def test_advance_until_in_range_and_keep_the_rear_together(self):
+        c=commander()
+        c.directive=tactics.parse(json.dumps(dict(POLICY,force="siege")))
+        state=tick(200,6)
+        state["rules"]["SREF"]=dict(type=7,gun=True,range=10)
+        state["rules"]["V3"]=dict(type=7,gun=True,range=12)
+        state["us"] += [unit(80,"SREF",55,50),unit(81,"SREF",46,50),unit(82,"V3",55,50)]
+        state["seen"]=[unit(1,"GAWEAP",70,80,2),unit(4,"MTNK",64,50)]
+        state["us"][-3]["shots"]=[4]
+        state["us"][-1]["shots"]=[4]
+        c.update(state)
+        orders=list(c.combat())
+        self.assertEqual(next(o["target"] for o in orders if 80 in o["ids"]),4)
+        for u in (81,82):
+            action=next(o for o in orders if u in o["ids"])
+            self.assertEqual((action["kind"],action["pt"]),("push",(70,80)))
+        state["tick"]+=60
+        state["seen"]=[unit(1,"GAWEAP",65,50,2)]
+        state["us"][-3]["shots"]=[1]
+        state["us"][-1]["shots"]=[1]
+        c.update(state)
+        orders=list(c.combat())
+        self.assertTrue(any(o.get("target")==1 and 80 in o["ids"] and 82 in o["ids"] for o in orders))
+        self.assertFalse(any(o.get("target")==1 and 81 in o["ids"] for o in orders))
+
+    def test_volleys_check_range_and_armor_and_split_after_lethal_damage(self):
+        c=commander()
+        s=tick(50,3)
+        s["rules"]["MTNK"].update(armor=4,damage=60,versus={"4":1,"1":0})
+        s["rules"]["cannot_hit"]=dict(type=7,armor=1)
+        s["seen"]=[unit(1,"MTNK",38,43),unit(2,"MTNK",39,43),
+                   dict(unit(3,"cannot_hit",35,42),hp=1),
+                   dict(unit(4,"MTNK",35,42),hp=1,airborne=True),
+                   dict(unit(5,"MTNK",35,42),hp=1)]
+        for u in s["us"][2:]:
+            u["shots"]=[1,2,3,4,99]
+        c.update(s)
+        self.assertEqual({k:len(v) for k,v in c.volleys().items()},{1:2,2:1})
+        self.assertEqual({o.get("target") for o in c.combat()},{1,2})
 
     def test_only_clear_real_backlog_and_then_recheck(self):
         c=commander()
@@ -150,6 +253,8 @@ class Planning(unittest.TestCase):
         c.directive=tactics.parse(json.dumps(dict(POLICY,mode="guard")))
         danger=tick(20,6)
         danger["seen"]=[unit(2,"MTNK")]
+        for u in danger["us"][2:]:
+            u["shots"]=[2]
         c.update(danger)
         self.assertEqual(list(c.combat())[0]["target"],2)
         c.update(tick(130,6))
@@ -158,6 +263,35 @@ class Planning(unittest.TestCase):
         self.assertEqual(list(c.combat())[0]["kind"],"push")
         self.assertTrue(c.launched)
         self.assertFalse(c.milestone())
+
+    def test_wave_feedback_keeps_closest_pass_and_losses_after_regrouping(self):
+        c=commander()
+        c.update(tick(20,6))
+        list(c.combat())
+        state=tick(120,5)
+        state["seen"]=[unit(1,"GAWEAP",39,45,2)]
+        c.update(state)
+        before=c.report()["最近攻势"]
+        self.assertEqual((before["出发战车"],before["最近距离"],before["损失"]),(6,5,1))
+        c.update(tick(260,0))
+        list(c.combat())
+        self.assertFalse(c.launched)
+        after=c.report()["最近攻势"]
+        self.assertEqual((after["最近距离"],after["损失"],before["损失"]),(5,6,1))
+
+    def test_broken_supply_cannot_wait_for_unaffordable_reinforcements(self):
+        c=commander()
+        c.waves=1
+        state=tick(120,4)
+        state["credits"]=0
+        state["us"].append(unit(44,"CMIN"))
+        c.update(state)
+        self.assertFalse(list(c.combat()))
+        state["us"].pop()
+        state["tick"]=180
+        c.update(state)
+        self.assertTrue(list(c.combat()))
+        self.assertEqual(c.waves,2)
 
     def test_production_obeys_legal_choices_and_economy(self):
         c=commander()

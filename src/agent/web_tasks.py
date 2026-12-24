@@ -248,6 +248,13 @@ class WebTasks:
         """Bind residual planning to this exact window, not a random foreground."""
         browser=self.browser
         check()
+        async def same_page():
+            frame=await browser.frame()
+            check()
+            if (browser.target!=c.target or c.document!=frame.get("loaderId") or
+                    c.page and frame.get("url",c.page.url)!=c.page.url):
+                raise PageChanged("网页已经切换，未将剩余操作交给其他页面。")
+        await same_page()
         hwnd=browser.window()
         if not hwnd:
             return "partial",c.receipt or "网页已变化，暂未核实下一步。"
@@ -255,6 +262,9 @@ class WebTasks:
         for tick in range(30):
             check()
             if hwnd==win32gui.GetForegroundWindow():
+                await same_page()
+                if hwnd!=win32gui.GetForegroundWindow() or browser.window()!=hwnd:
+                    raise PageChanged("目标窗口已更改，未点击其他窗口。")
                 job.web_window=hwnd
                 job.web_tail=tail
                 job.opened=browser.name
@@ -283,7 +293,9 @@ class WebTasks:
         result=await navigator.run()
         if result is None:
             # A canvas with no usable elements still benefits from vision.
-            tail="，".join(s.value if s.kind=="plan" else s.label() for s in c.route.steps[c.index:])
+            tail="，".join((getattr(navigator,"tail","") or s.value) if i==c.index and s.kind=="plan"
+                          else s.value if s.kind=="plan" else s.label()
+                          for i,s in enumerate(c.route.steps[c.index:],c.index))
             return await self._handoff(job,c,check,tail)
         return result
 

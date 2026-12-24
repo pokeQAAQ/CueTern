@@ -196,6 +196,12 @@ class Planner:
                     if hard:
                         self.job.progress("正在重新核对画面，换一种做法")
                     batch=await self.query(msgs,images,min(max_tokens,420),level=deep.REVIEW if hard else deep.STEP)
+                    # A reasoning turn can exhaust its output before giving an
+                    # action. Nothing has been dispatched. Try once without
+                    # thinking, preserving the same frame and action checks.
+                    if not batch.strip() and not self.job.kill.stopped and not brain._stopping():
+                        self.job.progress("未收到操作，重新核对本次画面")
+                        batch=await self.query(msgs,images,min(max_tokens,320))
                 else:
                     batch=await self.query(msgs,images,min(max_tokens,420))
         except TimeoutError as exc:
@@ -205,6 +211,7 @@ class Planner:
             from httpx import ReadTimeout
             raise ReadTimeout("Desktop planning request timed out") from exc
         # If the planner changed its mind, do not click before asking.
+        batch=guidance.caption_pick(batch,offered)
         commands = batch.splitlines()
         ask = [s for s in commands if s.strip().startswith("say ") and re.search("[?？｜|]|请确认|请选择|不确定",s)]
         # A question or seek replaces the rest of the batch. Only observations

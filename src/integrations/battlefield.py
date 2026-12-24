@@ -84,6 +84,7 @@ _PUBLIC=r"""function(q){
  }
  const simple=u=>({id:u.id,name:u.name,type:u.type,x:u.tile.rx,y:u.tile.ry,hp:u.hitPoints,
           max:u.maxHitPoints,idle:u.isIdle,army:!!(u.primaryWeapon?.ag||u.secondaryWeapon?.ag),
+          airborne:u.zone===a.ZoneType.Air,
           deploy:u.canDeploy,repair:u.hasWrenchRepair,range:u.primaryWeapon?.maxRange||0});
  const rules={};
  for(const u of [...av,...mine,...them]){
@@ -91,7 +92,17 @@ _PUBLIC=r"""function(q){
    const r=get(u); if(!r)continue;
    rules[u.name]={cost:r.cost,power:r.power,category:r.category,factory:r.factory,armor:r.armor,
      yard:r.constructionYard,defense:r.isBaseDefense,ref:r.refinery,harvester:r.harvester,
-     naval:r.naval,deploy:r.deploysInto,gun:!!r.primary?.ag,cat:r.buildCat,type:r.type};
+     naval:r.naval,deploy:r.deploysInto,gun:!!r.primary?.ag,cat:r.buildCat,type:r.type,
+     range:r.primary?.range||0,air:r.airportBound,passengers:r.passengers,
+     damage:r.primary?.damage,versus:r.primary?.versus};
+ }
+ // Only visible, nearby targets of our own ground forces. Ask the live
+ // player interface about weapon range, including elevation and minimum range.
+ const friendly=mine.slice(0,240).map(simple),visible=them.slice(0,240).map(simple);
+ for(const u of friendly){
+   if(![3,7].includes(u.type)||!u.army||rules[u.name]?.harvester)continue;
+   u.shots=visible.filter(v=>!v.airborne&&[2,3,7].includes(v.type)&&
+     Math.abs(v.x-u.x)<24&&Math.abs(v.y-u.y)<24&&a.inRange(u.id,v.id,'current')).map(v=>v.id);
  }
  const spots={};
  for(const z of queues){
@@ -111,8 +122,8 @@ _PUBLIC=r"""function(q){
  }
  const pools={};
  for(const z of queues)pools[z.type]=a.production.available(z.type).map(v=>v.name);
- return {...out,credits:me.credits,power:me.power,mapSize:dim,us:mine.slice(0,240).map(simple),
-    seen:them.slice(0,240).map(simple),queues,pools,rules,spots};
+ return {...out,credits:me.credits,power:me.power,mapSize:dim,us:friendly,
+    seen:visible,queues,pools,rules,spots};
 }"""
 
 

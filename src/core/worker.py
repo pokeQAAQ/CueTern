@@ -45,6 +45,7 @@ import app_windows
 import goal
 import research
 import guidance
+import surface
 import field_proof
 from field_action import FieldAction
 import desktop_trail
@@ -783,6 +784,11 @@ class PanelBrain(Brain):
         if chosen and not guidance.matches(chosen,hit,self.job.locator.last_window):
             self.observe_again("候选控件身份已改变，未点击。请按新画面重新选择。")
             return assessment,None
+        state=surface.state_of(getattr(hit,"element",None) or {})
+        if state and surface.keep_state(self.job.request,hit.label,state):
+            self.job.progress("保留「"+hit.label[:18]+"」当前状态",True)
+            self.observe_again("已核实该选项符合要求或用户要求保持原状，未重复点击。继续检查其他目标。")
+            return assessment,None
         if self.trail.avoid(hit.label):
             self.job.progress("刚从这里返回，正在寻找其他入口",True)
             self.observe_again("该入口正是刚离开的页面，未重复点击。请从其他类别或入口继续查找。")
@@ -823,6 +829,7 @@ class PanelBrain(Brain):
 
     async def _dispatch(self, cmd, timing, frame, assessment=None, plan=None):
         question = None
+        choice=None
         self.denied_reason=""
         self.job.action_label = ""
         pending=getattr(getattr(self.job.dialog,"work",None),"pending_write",None)
@@ -910,6 +917,7 @@ class PanelBrain(Brain):
                 self.feedback.append("本轮只执行第一个点击。请重新查看屏幕后再决定下一步。")
                 self.interrupt("needs_replan")
                 return
+            choice=getattr(self.job,"chosen_control",None)
             assessment, question = await self.relocate(cmd,frame,assessment,plan)
             if self._stopping() or self.replan:
                 return
@@ -931,8 +939,9 @@ class PanelBrain(Brain):
                 question = text
         if cmd.verb in {"click","double"} and not self.cfg.dry_run:
             x, y = cmd.args["x"], cmd.args["y"]
+            checked=getattr(self.job.locator,"checked",None)
             if not question and self.repeats.stuck(x,y,self.job.action_label,frame,
-                                                    getattr(self.job.locator,"last_window",0)):
+                    getattr(self.job.locator,"last_window",0),checked[2] if checked else None):
                 reason=("操作回到了相同的页面，停止来回点击。先找其他入口，或说明缺少什么。"
                         if self.repeats.loop else "相同操作后页面没有变化，不要再点击。")
                 question = self.problem(self.job.action_label,reason)
@@ -969,6 +978,8 @@ class PanelBrain(Brain):
                     "drag":"拖动","scroll":"滚动"}.get(cmd.verb,cmd.verb)
             if cmd.verb in {"click","double"}:
                 record+=self.job.last_target
+                if getattr(choice,"before",""):
+                    record+="（点击前界面："+choice.before+"）"
                 hit=self.job.locator.checked[2] if self.job.locator and self.job.locator.checked else None
                 self.job.clicked_edit=bool(hit and hit.role=="Edit")
                 self.job.focus_hint=None
@@ -1171,6 +1182,8 @@ class Job:
         self.observations=[]
         self.caption_frame=None
         self.caption_labels=[]
+        self.caption_buttons=[]
+        self.icon_points=[]
         self.focus_hint=None
         self.clicked_edit=False
         self.pending_private=bool(goal.PRIVATE.search(dialog.work.goal))

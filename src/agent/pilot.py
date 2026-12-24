@@ -26,6 +26,7 @@ class Intent:
     value:str
     side:str=""
     scroll:motion.Motion|None=None
+    ordinal:int=0
 
 
 _KEYS={
@@ -86,11 +87,19 @@ def parse(text,browser=False):
             return Intent("key",_KEYS[key])
     m=_BUTTON.fullmatch(clean)
     if m:
-        label=re.sub(r"([”」’])(?:按钮|选项卡|图标|菜单项)$",r"\1",m[3]).strip("“”「」‘’")
+        caption=m[3]
+        ordinal=0
+        placement=re.fullmatch(r"(?:第([一二两三四五六七八九1-9])个|正?中间(?:的)?(?:那个|这个)?)(?:的)?(.+)",caption)
+        if placement and not m[2]:
+            number=placement[1]
+            ordinal=(-1 if not number else int(number) if number.isdigit() else
+                     "一二三四五六七八九".index(number.replace("两","二"))+1)
+            caption=placement[2]
+        label=re.sub(r"([”」’])(?:按钮|选项卡|图标|菜单项)$",r"\1",caption).strip("“”「」‘’")
         if (not label or label in ("这里","那里","那个","这个","它","一下","一下吧","好","那个按钮","按钮","图标")
                 or RISKY.search(label) or not re.fullmatch(r"[a-zA-Z0-9\u3400-\u9fff_+.()\-]{1,38}",label)):
             return None
-        return Intent("double" if m[1]=="双击" else "click",label,m[2] or "")
+        return Intent("double" if m[1]=="双击" else "click",label,m[2] or "",ordinal=ordinal)
     return None
 
 
@@ -108,6 +117,24 @@ def spatial(hits):
     else:
         labels=[]
     return labels,ordered
+
+
+def ordinal_hit(hits,ordinal):
+    """Use a rank only when matching controls form one clear row or column."""
+    if not hits or not ordinal or ordinal>len(hits) or ordinal < -1:
+        return None
+    if ordinal==-1 and (len(hits)<3 or not len(hits)%2):
+        return None
+    _,ordered=spatial(hits)
+    if len(ordered)>1:
+        xspan=abs(ordered[-1].x-ordered[0].x)
+        yspan=abs(ordered[-1].y-ordered[0].y)
+        axis,other=("x","y") if xspan>yspan else ("y","x")
+        space=min(getattr(b,axis)-getattr(a,axis) for a,b in zip(ordered,ordered[1:]))
+        cross=[getattr(h,other) for h in ordered]
+        if space<18 or max(cross)-min(cross)>max(16,space*.55):
+            return None
+    return ordered[len(ordered)//2 if ordinal==-1 else ordinal-1]
 
 
 def revise_search(text,query):
@@ -302,6 +329,12 @@ class LocalPilot:
             if len(hits)!=1:
                 self.flow.selected.pop("control",None)
                 self.abort("paused","刚才选中的控件已经移动，请重新说出目标。")
+        elif intent.ordinal:
+            picked=ordinal_hit(hits,intent.ordinal)
+            if not picked:
+                self.disabled=True
+                return None
+            hits=[picked]
         if len(hits)>1 and len(intent.side)==1:
             axis=(lambda h:h.x) if intent.side in "左右" else (lambda h:h.y)
             ranked=sorted(hits,key=axis,reverse=intent.side in "右下")

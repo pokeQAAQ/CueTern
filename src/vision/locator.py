@@ -90,19 +90,54 @@ def root_at(point):
         return 0
 
 
+def _observed_label(hit,label):
+    """Model-proposed names, distant crops and editable fields cannot prove progress."""
+    if (not hit or not label or norm(hit.label)!=norm(label) or RISKY.search(label)
+            or hit.role not in {"Button","MenuItem","ListItem","Hyperlink","TabItem"}):
+        return ""
+    el=hit.element or {}
+    if (hit.method=="本机文字" or (el.get("runtime") and el.get("pid") and el.get("enabled")
+            and not el.get("secure") and norm(el.get("name") or "")==norm(label))):
+        return norm(label)
+    return ""
+
+
+@dataclass(eq=False,slots=True)
+class _Visit:
+    scope: tuple
+    time: float
+    x: int
+    y: int
+    scene: Image.Image
+    area: Image.Image
+    label: str
+    progress: str
+    observed: str
+    center: Image.Image
+
+    def changed_target(self,old):
+        # A new caption at the very same location can be the next correct
+        # choice. Require independent local text AND changed pixels.
+        return bool(self.observed and old.observed and self.observed!=old.observed
+                    and diff_score(self.center,old.center)>6 and diff_score(self.scene,old.scene)>.25)
+
+    def unchanged(self,old):
+        return (abs(self.x-old.x)<=7 and abs(self.y-old.y)<=7
+                and diff_score(old.scene,self.scene)<2.0 and not self.changed_target(old))
+
+
 class RepeatGuard:
     """Tolerate 'Next' in a wizard; interrupt a visually stuck target or A/B loop."""
     def __init__(self):
-        self.history=[]
         self.invoked=[]
         self.cycle=[]
         self.loop=False
 
     def acknowledge(self):
-        if self.history:
-            self.invoked=(self.invoked+[self.history[-1]])[-6:]
+        if self.cycle:
+            self.invoked=(self.invoked+[self.cycle[-1]])[-6:]
 
-    def stuck(self,x,y,label,frame,window=0):
+    def stuck(self,x,y,label,frame,window=0,hit=None):
         image=Image.open(io.BytesIO(frame.jpeg))
         scene=thumbnail(image)
         w,h=image.size
@@ -112,32 +147,33 @@ class RepeatGuard:
         area=image.crop((x-rw,y-rh,x+rw,y+rh)).convert("L").resize((32,18),Image.Resampling.BILINEAR)
         now=time.monotonic()
         scope=(window,w,h)
-        if self.cycle and (self.cycle[-1][0]!=scope or now-self.cycle[-1][1]>65):
+        if self.cycle and (self.cycle[-1].scope!=scope or now-self.cycle[-1].time>65):
             self.cycle.clear()
-            self.history.clear()
             self.invoked.clear()
         progress=re.fullmatch(r"(?:下[一1]步|下[一1]页|第|next|step|page)\s*(\d{1,4})(?:步|页|/[\d]+)?",norm(label))
-        point=(scope,now,x,y,scene,area,progress[1] if progress else "")
+        r=max(24,min(58,w//27))
+        v=round(.44*r)
+        center=image.crop((x-r,y-v,x+r,y+v)).convert("L").resize((64,28),Image.Resampling.BILINEAR)
+        point=_Visit(scope,now,x,y,scene,area,label,progress[1] if progress else "",
+                     _observed_label(hit,label),center)
         def similar(a,b):
             # A numbered wizard can keep its button and 99% of its pixels
             # fixed while the step number and progress indicator advance.
-            if a[6] and b[6] and a[6]!=b[6] and diff_score(a[4],b[4])>.25:
+            change=diff_score(a.scene,b.scene)
+            if a.progress and b.progress and a.progress!=b.progress and change>.25:
                 return False
-            return (abs(a[2]-b[2])<=max(8,w*.016) and abs(a[3]-b[3])<=max(7,h*.019)
-                    and (diff_score(a[4],b[4])<3.7 or
-                         diff_score(a[5],b[5])<8 and diff_score(a[4],b[4])<28))
+            return (abs(a.x-b.x)<=max(8,w*.016) and abs(a.y-b.y)<=max(7,h*.019)
+                    and (change<3.7 or diff_score(a.area,b.area)<8 and change<28)
+                    and not a.changed_target(b))
         # A,B,A,B followed by A and A,B,C,A,B,C followed by A.
         trail=(self.cycle+[point])[-8:]
         self.loop=any(len(trail)>=2*size+1 and all(
             similar(trail[-1-i],trail[-1-i-size]) for i in range(size+1)) for size in (1,2,3))
-        visits=sum(abs(x-a)<=7 and abs(y-b)<=7 and name==label and diff_score(old,scene)<2.0
-                   for a,b,name,old in self.history)
-        if self.loop or visits>=2 or any(abs(x-a)<=7 and abs(y-b)<=7 and diff_score(old,scene)<2.0
-                                         for a,b,_,old in self.invoked):
+        visits=sum(old.label==label and point.unchanged(old) for old in self.cycle[-6:])
+        if self.loop or visits>=2 or any(point.unchanged(old) for old in self.invoked):
             # Don't append a rejected action. A retry is still the same proposal.
             return True
         self.cycle=trail
-        self.history=(self.history+[(x,y,label,scene)])[-6:]
         return False
 
 
@@ -177,7 +213,7 @@ class Hit:
 def _same_control(first,second):
     """Identity supplied by a provider must survive re-probing, even at the same pixel."""
     return bool(first and second and second.get("enabled") and not second.get("secure")
-                and all(k not in first or first[k]==second.get(k) for k in ("role","name","aid"))
+                and all(k not in first or first[k]==second.get(k) for k in ("role","name","aid","state"))
                 and all(not first.get(k) or first[k]==second.get(k) for k in ("pid","runtime"))
                 and all(abs(first[k]-second[k])<=2 for k in ("x","y","w","h")))
 
@@ -364,12 +400,32 @@ def _feature(image,x,y):
     if min(crop.size)<8:
         return False
     w,h=crop.size
+    vertical=horizontal=False
     for band in crop.convert("RGB").split():
         # Require edges in both directions, not a separator line or gradient.
         dx=ImageChops.difference(band.crop((0,0,w-2,h)),band.crop((2,0,w,h)))
         dy=ImageChops.difference(band.crop((0,0,w,h-2)),band.crop((0,2,w,h)))
-        if sum(dx.histogram()[32:])>=8 and sum(dy.histogram()[32:])>=8:
+        vx=sum(dx.histogram()[32:])>=8
+        hy=sum(dy.histogram()[32:])>=8
+        if vx and hy:
             return True
+        vertical|=vx
+        horizontal|=hy
+    # Large glyphs may contain parallel strokes whose tips lie just beyond
+    # the center crop. Require visible ends on both sides of the same edges.
+    if (vertical or horizontal) and 32<=x<=image.width-32 and 32<=y<=image.height-32:
+        patch=image.crop((x-32,y-32,x+32,y+32)).convert("L")
+        def bounded(band):
+            edge=ImageChops.difference(band.crop((0,0,62,64)),band.crop((2,0,64,64)))
+            pixels=edge.load()
+            stems=0
+            for col in range(14,48):
+                if (all(pixels[col,t]>=32 for t in (26,31,36)) and
+                        all(pixels[col,t]<16 for t in (0,1,62,63))):
+                    stems+=1
+            return stems>=4
+        return bool((vertical and bounded(patch)) or
+                    (horizontal and bounded(patch.transpose(Image.Transpose.TRANSPOSE))))
     return False
 
 

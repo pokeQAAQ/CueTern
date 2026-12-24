@@ -1,5 +1,20 @@
 # Changelog
 
+## 0.5.1 · Understanding unfamiliar controls
+
+- Let the planner compare current labels, positions and discrete switch or selection states. Resolve clear ordinal requests locally. Recheck the window, state and target before input.
+- Offer text on bounded, drawn buttons as candidates when accessible controls are missing. Recheck the text locally on a fresh crop. Recognize new choices that occupy a previous button's position while retaining loop protection.
+- Keep setup instructions and follow-up actions across the transition from a verified solo website to its visible interface. Recheck the tab and document before resuming.
+- Add opt-in Flash trials on changing, generated screens, with a simulated search and handoff to a drawn interface. These tests accept only the requested sequence and an observable final result.
+
+### Single-player strategy
+
+- Give Flash the current production options, prices, ranges and unlocked support buildings. Strategy can change between armor, mixed units and a ranged group as the match develops.
+- Check power, prerequisites and current build options before starting a research step. Keep screening vehicles available and give the ranged group a separate target.
+- Give Flash a short record of losses and the closest approach to a visible building. Long-range groups can fight along the way until a target is within reach. A force with no remaining income can advance after the danger at home clears.
+- Use the client's per-target range checks and armor values. Allocate fire across visible targets and check more often while under attack.
+- Add tests for different technology menus, blocked choices, firing range, targeting, interrupted supply and feedback after a failed push.
+
 ## 0.5.0 · Planning with feedback
 
 - Give Flash more time for multi-step planning, hard choices and recovery. Offer a small set of current, named desktop controls. Check the active window, control identity, location and recent effects before proceeding.

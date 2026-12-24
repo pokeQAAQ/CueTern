@@ -26,6 +26,8 @@ Try **搜索潮汐成因，分别打开前两条结果，比较它们的解释�
 
 The same planner handles desktop work. For example, **在当前窗口找到下周安排，在备注里填入『下午三点』，不要提交** asks it to find next week’s schedule and fill a note as a draft. On supported Windows controls it checks the exact value locally. Custom controls can limit that check.
 
+For an unfamiliar menu, describe the outcome and what should stay unchanged. **在显示设置里打开行号，自动换行保持原样，然后进入预览** asks for line numbers on, word wrap unchanged, then a preview. CueTern can use visible headings, relative positions and the current state of accessible switches. It can also look for labels and icons in a drawn interface. Support depends on what the app exposes and what is visible.
+
 * Local speech detection, live captions, a bounded second recognition pass, and echo cancellation. New speech can interrupt an ongoing action. Muting or ending a call invalidates pending audio results.
 * Explicit local sequences for known Windows apps, common browser commands and accessible controls. A verified window is required before acting. Uncertain targets can be disambiguated by voice.
 * Try **往下滑直到看到使用说明** to scroll to a label or **点击查看详情** to find and click a button. CueTern checks visibility and relocates the target after scrolling. It can scroll supported Windows controls directly and search nested or virtualized lists in its browser.

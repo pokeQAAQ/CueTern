@@ -16,20 +16,27 @@ import deliberation as deep
 from web_session import WebError
 
 
-_COMMAND="""你指挥红警2单机遭遇战。快速游戏消灭敌方基地建筑和基地车获胜。左右开局，陆地相通。基地车要展开，电厂供电，矿场提供经济，有兵营和矿场才可建战车工厂。双方初始一万资金。经验：只有两矿车时，后续资金很快耗尽。小批坦克冲入对方十几名步兵中容易逐个被击毁。先建立稳定经济，组成足以集火的主力再出发，先摧毁敌人造兵手段。钱少优先保证坦克，遭受损失应重新集结。根据当前实际战况动态修改战略。
-只答一个 JSON 对象，包含下面全部字段。每轮给出整局期望总规模（包含已经造好的），不写命令或说明。
-base: 期望建筑优先级数组，使用 power 电厂、mine 矿场、barracks 兵营、factory 战车厂，每种至少一次，可加电厂、矿场或战车厂，最多6项。
-miners: 目标矿车总数 2至6，tanks: 期望主战坦克总数 4至30，troops: 期望基础步兵总数 0至24。
-wave: 主力出击所需坦克数量 4至14，不能多于坦克总数。
-mode: rush 达到阈值就出击，probe 派先头侦察并在达到阈值时总攻，push 已有优势时立即出击，guard 暂时在基地防御，等威胁解除且攒齐 wave 辆坦克后自动反击。前线主力持续战斗，不让其闲置。已在敌方基地内并能打掉生产建筑时不因余额低停止交战。大量损失且久攻不下时增援会重新按 wave 组队。对方已失去生产能力而己方基地安全时应尽快进攻剩余建筑。
-focus: base 优先消灭敌人基地，armor 优先威胁己方的装甲部队，production 优先敌方生产建筑，power 优先敌方供电。"""
+_COMMAND="""你指挥红警2单机遭遇战。消灭对方所有基地建筑和基地车。双方起始一万，陆地相通。展开基地车，供电，矿场和兵营解锁战车厂。
+只输出一个 JSON 对象，八项全部必填，总规模包含现有单位。根据最新观察修正上轮方案。
+base: 建造顺序数组，power 电厂、mine 矿场、barracks 兵营、factory 战车厂各至少一项，总计不超过6项。
+miners: 矿车数 2至6。经验是两矿场配五辆车可持续补给，拖到矿区枯竭或掉车过多会断供。
+tanks: 战车总数 4至30。troops: 基础步兵数 0至24。wave: 主力出击所需战车 4至14，不能大于 tanks。
+force: armor 普通坦克，mixed 搭配少量远程车，siege 主力配合远程车攻坚。后两种会自动解锁科技并保留护卫。生产选项为[费用,射程]。
+mode: rush 集合后出击，probe 步兵先行侦察后出击，push 保持进攻且纯装甲优势时可立即增援，guard 防守待危机解除后反攻。
+focus: base 敌基地，armor 装甲及防御设施，production 生产建筑，power 供电。
+经验是敌方后期防御密集。优先有步兵掩护的 siege，九至十一辆即可试攻。若主力减员要结合上次进攻的最近距离、敌方防线和剩余资金换策略，避免原样反复送兵。前线仍有优势时应乘胜追击。"""
 _BUILD={"power","mine","barracks","factory"}
 _MODE={"rush","probe","push","guard"}
 _FOCUS={"base","armor","production","power"}
+_FORCE={"armor":"装甲突击","mixed":"混合编队","siege":"远程攻坚"}
 _NAMES={"power":"电厂","mine":"矿场","barracks":"兵营","factory":"战车工厂"}
 _MODES={"rush":"集结出击","probe":"侦察并集结","push":"推进","guard":"守卫基地"}
 _UNIT={"MTNK","HTNK"}
 _RIFLE={"E1","E2"}
+_LONG={"SREF","V3"}
+_RADAR={"GAAIRC","AMRADR","NARADR"}
+_LAB={"GATECH"}
+_TECH=_RADAR|_LAB
 
 
 @dataclass(frozen=True)
@@ -41,6 +48,7 @@ class Directive:
     wave:int
     mode:str
     focus:str
+    force:str
 
 
 def parse(raw):
@@ -54,13 +62,14 @@ def parse(raw):
         value=json.loads(raw.strip(),object_pairs_hook=pairs)
     except (ValueError,RecursionError):
         return None
-    if not isinstance(value,dict) or set(value)!={"base","miners","tanks","troops","wave","mode","focus"}:
+    if not isinstance(value,dict) or set(value)!={"base","miners","tanks","troops","wave","mode","focus","force"}:
         return None
     data=value["base"]
     if (not isinstance(data,list) or not 4<=len(data)<=6 or
             not all(isinstance(s,str) and s in _BUILD for s in data) or set(data)!=_BUILD or
             not isinstance(value["mode"],str) or value["mode"] not in _MODE or
             not isinstance(value["focus"],str) or value["focus"] not in _FOCUS or
+            not isinstance(value["force"],str) or value["force"] not in _FORCE or
             any(type(value[k]) is not int for k in ("miners","tanks","troops","wave")) or
             not 2<=value["miners"]<=6 or
             not 4<=value["tanks"]<=30 or not 0<=value["troops"]<=24 or
@@ -129,6 +138,7 @@ class Commander:
         self.fort_ids=set()
         self.front_progress=0
         self.attrition=False
+        self.assault=None
 
     async def decide(self,s,reason,situation):
         model=s.job.web_model()
@@ -155,7 +165,7 @@ class Commander:
             if result:
                 await s.mark("policy",turn=self.decisions,reason=reason,plan=asdict(result),tick=self.tick)
                 return result
-            msgs[-1]=Message("user",msgs[-1].content+"\n请核对全部七项，严格输出单个合法 JSON，名称使用规定英文值。")
+            msgs[-1]=Message("user",msgs[-1].content+"\n请核对八项 base miners tanks troops wave mode focus force，只输出合法 JSON。")
         return None
 
     def update(self,snap):
@@ -163,15 +173,21 @@ class Commander:
         self.rules=snap["rules"]
         self.s=snap
         self.us=snap["us"]
-        self.seen=snap["seen"]
+        self.seen=[u for u in snap["seen"] if not u.get("airborne") and u["type"] in (2,3,7)]
         self.roles={k:tag(r) for k,r in self.rules.items()}
         previous=self.totals["mine"] if self.turn else 0
         self.totals=Counter(self.role(u) for u in self.us)
         if self.totals["mine"]>previous:
             self.refinery_tick=self.tick
-        self.tanks=[u for u in self.us if u["name"] in _UNIT]
+        self.support=[u for u in self.us if u["name"] in _LONG]
+        self.tanks=[u for u in self.us if u["name"] in _UNIT]+self.support
+        self.built={u["name"] for u in self.us if u["type"]==2}
+        self.choices={n:[self.rules[n].get("cost"),self.rules[n].get("range",0)]
+                      for pool in snap["pools"].values() for n in pool
+                      if n in self.rules and n in _UNIT|_RIFLE|_LONG|_TECH}
         self.infantry=[u for u in self.us if u["name"] in _RIFLE]
         self.army=self.tanks+self.infantry
+        self.in_contact=any(u.get("shots") for u in self.army)
         self.losses+=max(0,self.last_tanks-len(self.tanks))
         self.last_tanks=len(self.tanks)
         self.front.intersection_update(u["id"] for u in self.army)
@@ -201,6 +217,12 @@ class Commander:
         self.center=(tuple(round(sum(u[k] for u in core)/len(core)) for k in ("x","y")) if core else self.home)
         if self.forts:
             self.scout=point(min(self.forts,key=lambda u:math.dist(self.center,point(u))))
+        if self.launched and self.assault:
+            self.assault["损失"]=self.losses-self.assault["此前损失"]
+            distance=min((round(math.dist(point(u),point(v))) for u in self.tanks if u["id"] in self.front
+                          for v in self.forts),default=None)
+            if distance is not None:
+                self.assault["最近距离"]=min(self.assault.get("最近距离",distance),distance)
         self.turn+=1
 
     def role(self,u):
@@ -212,7 +234,9 @@ class Commander:
                     视野内敌方=dict(Counter(map(self.role,self.seen))),基地周围威胁数=len(self.near),
                     已发起进攻次数=self.waves,已损失坦克=self.losses,在前线的坦克=sum(u["id"] in self.front for u in self.tanks),
                     主力距对方建筑格数=min((round(math.dist(self.center,point(u))) for u in self.forts),default=None),
-                    已尝试疏通车厂出口=self.clearances,进攻久未奏效=self.attrition)
+                    已尝试疏通车厂出口=self.clearances,进攻久未奏效=self.attrition,
+                    生产选项=self.choices,已解锁科技=sorted(self.built&_TECH),其中远程战车=len(self.support),
+                    最近攻势=dict(self.assault) if self.assault else None)
 
     def authorize(self,key,interval):
         if self.stamps.get(key,-1000)+interval>self.tick:
@@ -229,6 +253,39 @@ class Commander:
             return (tuple(p) in self.tried or gap<2.5,d-0.55*gap+
                     (.2 if self.roles.get(name)=="factory" else -.15)*math.dist(p,self.scout),p)
         return min(spots,key=score)
+
+    def support_vehicle(self):
+        pool=self.s["pools"].get("3",())
+        basic=max((self.rules.get(n,{}).get("range",0) for n in pool if n in _UNIT),default=0)
+        # Require both the official production offer and an actual range advantage.
+        options=[n for n in pool if n in _LONG and self.rules.get(n,{}).get("range",0)>basic
+                 and self.rules[n].get("gun") and not self.rules[n].get("naval")]
+        return max(options,key=lambda n:self.rules[n]["range"],default=None)
+
+    def tech_step(self):
+        if self.directive.force=="armor" or not self.totals["factory"] or self.support_vehicle():
+            return
+        # Unlock through the faction's actual build menu. Only one step at
+        # a time, and never assume that completing a building unlocks a unit.
+        possible=self.s["pools"].get("0",())
+        options=_RADAR if not self.built&_RADAR else _LAB-self.built
+        return next((n for n in possible if n in options and n in self.rules),None)
+
+    def vehicle(self,tank):
+        role=self.directive.force
+        special=self.support_vehicle()
+        if not special or role=="armor":
+            return tank
+        guns=len(self.support)
+        armor=len(self.tanks)-guns
+        if armor<2:
+            return tank
+        # V3 launchers need more screening. Allied long-range vehicles can
+        # engage moving targets directly and benefit from a larger battery.
+        fraction=(.56 if special=="SREF" else .31) if role=="siege" else .23
+        if guns<round((len(self.tanks)+1)*fraction):
+            return special
+        return tank
 
     def production(self):
         p=self.directive
@@ -252,6 +309,7 @@ class Commander:
                 self.tried.add(tuple(xy))
                 yield dict(kind="place",name=building,pt=xy)
         pools=self.s["pools"]
+        tech=self.tech_step()
         idle={q["type"] for q in self.s["queues"] if q["status"]==0 and not q["size"]}
         def order(q,name):
             return dict(kind="produce",queue=q,name=name)
@@ -259,7 +317,14 @@ class Commander:
             possible={self.roles.get(k):k for k in pools.get("0",())}
             need=Counter()
             wanted=list(p.base)
-            if (self.s.get("power") or {}).get("isLowPower"):
+            energy=self.s.get("power") or {}
+            reserve=energy.get("total",0)-energy.get("drain",0)
+            if tech and self.totals["miner"]>=2 and (self.tanks or self.s["credits"]>2200):
+                possible["technology"]=tech
+                wanted=["technology"]+wanted
+            low_for_next=(tech and wanted[0]=="technology" and
+                          reserve+self.rules[tech].get("power",0)<0 and self.totals["power"]<5)
+            if energy.get("isLowPower") or low_for_next:
                 wanted=["power"]*(self.totals["power"]+1)+wanted
             if (not self.totals["miner"] and self.totals["mine"] and not self.totals["factory"]
                     and self.tick-self.refinery_tick>180 and self.s["credits"]>1450):
@@ -279,7 +344,11 @@ class Commander:
                      (self.totals["miner"]<3 or len(self.tanks)>=max(2,self.totals["miner"]-1)))):
                 yield order(3,miner)
             elif tank and len(self.tanks)<p.tanks:
-                yield order(3,tank)
+                building=structures and structures.get("items") or []
+                researching=bool(tech or building and building[0]["name"] in _TECH)
+                if (not researching or self.near or len(self.tanks)<3 or self.s["credits"]>2200
+                        or len(self.tanks)<p.wave//2 and self.s["credits"]>1400):
+                    yield order(3,self.vehicle(tank))
         if (2 in idle and len(self.infantry)<p.troops and self.s["credits"]>(900 if self.near else 2000) and
                 self.authorize("troops",12)):
             rifle=next((n for n in pools.get("2",[]) if n in _RIFLE),None)
@@ -303,6 +372,41 @@ class Commander:
         self.clearances+=1
         yield dict(kind="move",ids=waiting,pt=(x+dx,y+dy))
 
+    def volleys(self):
+        """Split shots only when enough damage is already aimed at one target."""
+        visible={u["id"]:u for u in self.seen}
+        amount=Counter()
+        assigned={}
+        for gun in sorted(self.army,key=lambda x:len(x.get("shots",()))):
+            rule=self.rules.get(gun["name"],{})
+            damage=abs(rule.get("damage") or 1)
+            profile=rule.get("versus") or {}
+            choices=[]
+            for uid in gun.get("shots",()):
+                target=visible.get(uid)
+                if not target or gun["name"]=="V3" and target["type"]!=2:
+                    continue
+                cat=self.role(target)
+                if cat=="miner" and not target["army"]:
+                    continue
+                armor=self.rules.get(target["name"],{}).get("armor")
+                factor=profile.get(str(armor),1) if isinstance(profile,dict) else 1
+                if not isinstance(factor,(float,int)) or factor<=0:
+                    continue
+                hit=damage*(factor/100 if factor>10 else factor)
+                hp=target.get("hp") or 100
+                active=target["army"] or cat=="defense"
+                priority=(amount[uid]>=hp,not active,cat=="miner",
+                          self.goals.get(gun["id"],())[:2]!=("attack",uid),
+                          (hp-amount[uid])/max(1,hit),math.dist(point(gun),point(target)),uid)
+                choices.append((priority,uid,hit))
+            if not choices:
+                continue
+            _,uid,hit=min(choices)
+            assigned.setdefault(uid,[]).append(gun)
+            amount[uid]+=hit
+        return assigned
+
     def combat(self):
         p=self.directive
         groups=[]
@@ -314,26 +418,40 @@ class Commander:
             self.launched=False
             self.observed.discard("主力减员，重新集结")
         needed=p.wave if not self.launched else max(3,(p.wave+1)//2)
-        if p.mode=="push" and (not self.waves or len(frontline)>=2):
+        if p.mode=="push" and (not self.waves or len(frontline)>=2) and p.force=="armor":
             needed=min(needed,4)
         if self.attrition or p.mode=="guard" and not frontline:
             needed=p.wave
         # If the model capped our total strength, use the largest group it
         # permits. A distant survivor must not block the next full wave.
         needed=min(needed,max(3,p.tanks-len(frontline)))
+        # With no income and no way to finish another vehicle, do not
+        # wait for an unreachable size after the last attack has cleared.
+        if (not self.totals["miner"] and self.s["credits"]<150 and not self.near and
+                self.tick-self.last_threat>=300 and reserve and self.waves):
+            needed=min(needed,len(reserve))
         # Even the last model decision has an explicit end condition.
         # Defensive regrouping ends when the base has been safe for a while.
         if (p.mode!="guard" or self.tick-self.last_threat>=270) and len(reserve)>=needed:
+            if not self.launched:
+                self.assault={"出发战车":len(ids),"其中远程":len(self.support),"此前损失":self.losses,
+                              "目标":p.focus,"损失":0}
             self.launched=True
             self.waves+=1
             self.attack_tick=self.tick
             self.front.update(u["id"] for u in ready)
+        if self.in_contact:
+            firing=set()
+            for uid,people in self.volleys().items():
+                groups.append((people,"attack",uid))
+                firing.update(u["id"] for u in people)
+            ready=[u for u in ready if u["id"] not in firing]
         if self.near:
             guards=[u for u in ready if math.dist(point(u),self.home)<14 and
                     (u["id"] not in self.front or len(self.near)>2 or p.mode=="guard")]
             if guards:
                 first=min(self.near,key=lambda u:math.dist(self.home,point(u)))
-                groups.append((guards,"attack",first["id"]))
+                groups.append((guards,"push",point(first)))
                 ready=[u for u in ready if u not in guards]
         if not self.launched and p.mode=="probe" and self.infantry and not self.forts:
             ready=[u for u in ready if u==self.infantry[0]]
@@ -342,22 +460,17 @@ class Commander:
         else:
             ready=[u for u in ready if u["id"] in self.front]
         if ready:
-            tanks=[u for u in ready if u["id"] in ids]
+            tanks=[u for u in ready if u["name"] in _UNIT]
+            distant=[u for u in ready if u["name"] in _LONG]
             soldiers=[u for u in ready if u["id"] not in ids]
             if soldiers:
-                screen=[u for u in self.seen if self.role(u)=="infantry" and
-                        any(math.dist(point(u),point(v))<8 for v in soldiers)]
-                if screen:
-                    enemy=min(screen,key=lambda u:math.dist(self.center,point(u)))
-                    groups.append((soldiers,"attack",enemy["id"]))
-                else:
-                    groups.append((soldiers,"push",self.scout))
+                groups.append((soldiers,"push",self.scout))
             if tanks:
                 target=self.target()
-                if target:
-                    groups.append((tanks,"attack",target["id"]))
-                else:
-                    groups.append((tanks,"push",self.scout))
+                groups.append((tanks,"push",point(target) if target and target["type"]==2 else self.scout))
+            if distant:
+                target=self.siege_target(distant)
+                groups.append((distant,"push",point(target) if target and target["type"]==2 else self.scout))
         for people,kind,where in groups:
             ids=[]
             for u in people:
@@ -373,6 +486,20 @@ class Commander:
                 self.last_move=self.tick
                 self.marched.update(ids)
                 yield dict(kind=kind,ids=ids,**({"target":where} if kind=="attack" else {"pt":where}))
+
+    def siege_target(self,group):
+        focus=self.directive.focus
+        if not self.forts:
+            return self.target()
+        def rank(u):
+            d=min(math.dist(point(u),point(v)) for v in group)
+            category=self.role(u)
+            immediate=category=="defense" or u["army"]
+            goal=(category=="base" if focus=="base" else category=="power" if focus=="power"
+                  else category in ("barracks","factory"))
+            return (0 if immediate and d<18 else 1 if goal else 2 if category=="base" else 3,
+                    d+.001*u.get("hp",0),u["id"])
+        return min(self.forts,key=rank)
 
     def target(self):
         focus=self.directive.focus
@@ -415,7 +542,7 @@ class Commander:
         return lead["id"]
 
     def milestone(self):
-        if self.pending or self.decisions>=12 or self.tick-self.last_brief<360:
+        if self.pending or self.decisions>=12 or self.tick-self.last_brief<600:
             return ""
         for test,reason in ((len(self.near)>1,"基地受到威胁"),(bool(self.forts),"发现对方建筑"),
                             (self.attrition,"攻势停滞，重估增援规模和目标"),
@@ -427,7 +554,7 @@ class Commander:
             if test and reason not in self.observed:
                 self.observed.add(reason)
                 return reason
-        if self.decisions<7 and self.tick-self.last_brief>=4100:
+        if self.decisions<6 and self.tick-self.last_brief>=5400:
             return "根据最新经济、兵力和侦察进展决定下一阶段"
         return ""
 
@@ -443,7 +570,8 @@ class Commander:
         if self.launched:
             return "进攻对方基地" if self.forts else "推进并侦察"
         if self.tanks:
-            return "集结坦克 "+str(len(self.tanks))+" / "+str(self.directive.wave)
+            return "集结战车 "+str(len(self.tanks))+" / "+str(self.directive.wave)+(
+                    " · 远程 "+str(len(self.support)) if self.support else "")
         if not self.totals["base"]:
             return "展开基地车"
         for key in self.directive.base:
@@ -493,7 +621,7 @@ class Commander:
                     self.pending=None
                     if directive:
                         self.directive=directive
-                        job.progress("战略 · "+_MODES[directive.mode]+" · 坦克 "+str(directive.wave)+" 辆",True)
+                        job.progress(_FORCE[directive.force]+" · "+_MODES[directive.mode]+" · "+str(directive.wave)+" 辆",True)
                     if not self.directive:
                         return "partial","没有取得有效的开局战略，未替模型代打。"
                 if reason:=self.milestone():
@@ -506,6 +634,8 @@ class Commander:
                     job.progress(current+" · "+str(self.s["credits"])+" 资金")
                     await s.mark("state",tick=self.tick,status=current,facts=self.report(),
                                  units=dict(Counter(u["name"] for u in self.us)),
+                                 opposition=dict(Counter(u["name"] for u in snap["seen"])),
+                                 ready_to_fire=sum(bool(u.get("shots")) for u in self.army),
                                  queues=[[q["type"],q["status"],[item["name"] for item in q["items"]]]
                                          for q in self.s["queues"] if q["status"]],
                                  choices=self.s["pools"] if self.turn<4 or not self.launched else {},
@@ -514,10 +644,13 @@ class Commander:
                 board.follow=self.viewpoint()
                 if orders:
                     self.issued+=len(orders)
-                    self.valid+=sum(await board.apply(orders))
+                    for offset in range(0,len(orders),12):
+                        self.valid+=sum(await board.apply(orders[offset:offset+12]))
+                        if board.result:
+                            break
                     if board.result:
                         break
-                await asyncio.sleep(.29)
+                await asyncio.sleep(.105 if self.in_contact or self.near else .29)
             if board.result:
                 s.advance(4,"正在核对本局结算")
                 await s.mark("result",id=board.battle,outcome=board.result,orders=self.issued,

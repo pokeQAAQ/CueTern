@@ -37,6 +37,27 @@ Use the following commands from the validation app directory to recreate these i
 .\python\python.exe -E -s -B -X utf8 panel\bench_goals.py --online --case 3 --seed 9402
 ```
 
+## Unfamiliar interfaces
+
+The optional **bench_surfaces.py** trial uses the configured Flash account. It sends generated images and fictitious tasks and incurs model usage. It runs the product worker with the speech transcript flag set. Audio recognition, the microphone, the real desktop and a live browser are outside the scope of this test. The search results and the browser session in the handoff case are in memory.
+
+From the validation app directory, run the whole set with **.\python\python.exe -E -s -B -X utf8 panel\bench_surfaces.py --online --seed 8520**. Add **--case** followed by a name below to run a single case. The harness adds 13 times the zero-based case index to the seed, even for individual runs.
+
+| Case | What the worker must do |
+| --- | --- |
+| practice | Use a drawn menu without native control names. Enter solo training, choose the easiest level, start and pause. |
+| cards | Read a different target each round and select its matching card. Adjacent rounds can use the same slot. |
+| switch | Enable one switch, leave the other unchanged and open the preview. |
+| selected | Open the preview with both switches already in the requested state. |
+| panels | Click the right-hand copy of a repeated caption. |
+| handoff | Search once for the requested version, select the correct result and solo mode, then use the drawn menu to configure, start and pause. |
+| symbols | Locate the pause icon in a shuffled player with no accessible labels. |
+| section | Choose the correct one of three identical buttons by the heading above it. |
+
+The expected path, target coordinates and final code stay with the test harness. The worker must hit each intended control, avoid unrelated input and report a code revealed only after the requested sequence. A simulated click alone cannot pass. The harness caps each task at twelve model calls. These cases exercise interface use, with no claim about winning a game or controlling arbitrary software.
+
+One Windows run of the 0.5.1 candidate at base seed 8520 passed all eight cases and all 19 desktop targets. The handoff also followed the intended search result and selected solo mode once. Median time per task was 9.50 seconds, with a range of 4.94 to 45.73 seconds. Of 38 calls, two lacked a usage report. The others reported 47,584 tokens in total. Treat this as a lower bound and a single observation. Model outputs and network latency vary. Earlier trials exposed false repeat detection, missing icon targets and unnecessary backtracking after entering a preview.
+
 ## Single-player benchmark
 
 This opt-in check uses real Bing results, live RA2WEB pages, a new private headless browser and a configured Flash account. It incurs API usage and downloads the website's resources in the browser. Run only with permission to use the service. The harness forbids desktop input and external application launches during the attempt. It observes the actual worker and browser. No game state, opponent or model response is supplied by the test.

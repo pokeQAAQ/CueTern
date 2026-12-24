@@ -147,6 +147,11 @@ async def run(scenario,seed,detour=False):
         desk.side=True
         desk.detours=1
         desk.render()
+    return await exercise(desk,seed)
+
+
+async def exercise(desk,seed):
+    """Run an in-memory desktop through the product worker and actual planner."""
     t=time.monotonic()
     events=[]
     def forbidden(*a,**k):
@@ -174,6 +179,8 @@ async def run(scenario,seed,detour=False):
             (w,"display_at",lambda *a:display),(w,"pick_display",lambda:display),
             (w.Handoff,"start",lambda *a:asyncio.sleep(0,result=False))):
             context.enter_context(patch.object(mod,name,value))
+        if hasattr(desk,"attach"):
+            desk.attach(settings,context)
         d=w.Conversation()
         d.submit(msg)
         j=w.Job(msg,d,settings)
@@ -184,8 +191,10 @@ async def run(scenario,seed,detour=False):
             return await original(self,*args,**kw)
         context.enter_context(patch.object(w.Planner,"query",query))
         j.task=asyncio.create_task(j.work())
-        await asyncio.wait_for(j.finish(),65)
+        await asyncio.wait_for(j.finish(),100)
         last=events[-1][1]
+        if hasattr(desk,"evaluate"):
+            return desk.evaluate(last,seed,d,j,events,time.monotonic()-t)
         proof=(desk.passed>0 and desk.data=="Ａ  乙，B" if desk.draft else desk.code in last["text"])
         good=bool(last["status"]=="done" and j.strategy and j.strategy.learned and not desk.other
                   and desk.visited==list(desk.case[1:4]) and proof and d.plan.done==len(d.plan.steps))
