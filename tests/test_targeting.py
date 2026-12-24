@@ -65,6 +65,28 @@ class Targeting(unittest.IsolatedAsyncioTestCase):
         self.assertFalse(locator.field_match(addr,"search"))
         self.assertFalse(locator.field_match(field(40,40,role="Text"),"search"))
 
+    async def test_repaired_search_caption_must_match_at_that_point(self):
+        j=self.plan("在应用内查找文件")
+        j.repaired_target="查找"
+        self.elements=[dict(self.first,w=114)]
+        j.locator.native.read=AsyncMock(return_value=[])
+        with patch.object(locator,"local_read",return_value=[]):
+            near=parse_line("click 200 127",width=1200,height=700)
+            _,hit=await j.locator.refine(self.frame,near,"查找")
+            self.assertEqual(hit.method,"控件")
+            far=parse_line("click 818 540",width=1200,height=700)
+            with self.assertRaises(locator.Protected):
+                await j.locator.refine(self.frame,far,"查找")
+        j.brain.provider.query.assert_not_awaited()
+
+    async def test_blank_edit_cannot_be_selected_by_caption_or_reused_id(self):
+        el=dict(field(10,100,name="",aid=""),runtime="2.1",pid=52)
+        target="消息输入框"
+        self.assertIsNone(locator.native_match([el],(44,127),target))
+        self.assertIsNotNone(locator.native_match([el],(44,127),target,bound_editor=el))
+        for props in (dict(runtime="2.2"),dict(pid=65),dict(toolbar=True),dict(aid="urlbar"),dict(x=31)):
+            self.assertIsNone(locator.native_match([dict(el,**props)],(44,127),target,bound_editor=el))
+
     async def test_unique_far_away_verified_before_click(self):
         self.elements=[self.second]
         j=self.plan("点击搜索框")

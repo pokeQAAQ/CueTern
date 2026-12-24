@@ -19,6 +19,7 @@ import winreg
 
 import win32api
 import win32gui
+import win32process
 import launch
 
 
@@ -277,6 +278,126 @@ def windows(app:str)->list[int]:
     if not name:
         return []
     return [h for h,path in _visible() if _identity(path,name)]
+
+
+def open_only(source,app):
+    return bool(app and re.fullmatch(
+        r"(?:麻烦你?|帮我|请|你|给我|先|现在|直接)*(?:启动|切到|打开|切换到|进入|调出)\s*"+
+        re.escape(app)+r"(?:吧|一下)?[。！! ]*",source.strip(),re.I))
+
+
+def close_name(source):
+    """One literal application, never an example, a title or a window guess."""
+    raw=unicodedata.normalize("NFKC",source).strip(" 。!")
+    if not raw or len(raw)>86 or _DENY.search(raw) or re.search(
+            r"[\r\n\t]|然后|之后|并且|同时|再去|所有|全部|不|别|强制|进程|后台|当前|前台|这个|广告|弹窗|"
+            r"对话框|弹框|页面|选项卡|标签页|开关|提示|通知|按钮|设置|声音|蓝牙|麦克风|通话|模拟器",raw):
+        return ""
+    prefix=r"(?:请|麻烦你?|帮我|给我|直接|现在|先)*"
+    m=re.fullmatch(prefix+r"(?:(?:关闭|关掉)(?:一下)?\s*(.+?)|把\s*(.+?)\s*(?:关闭|关掉|关了))(?:吧|一下)?",raw)
+    if not m:
+        return ""
+    label=re.sub(r"(?:的?窗口)$","",(m[1] or m[2]).strip()).strip()
+    name=_name(label)
+    if (not name or name in _GENERIC or name in {"mumu","memu","应用程序","程序","输入法","任务","快捷键","系统","电脑"}
+            or not re.fullmatch(r"[\w\u3400-\u9fff .+#-]+",label) or re.search("关闭|关掉|打开|切换|启动",label)):
+        return ""
+    return label
+
+
+def complete_close(previous,answer):
+    """One immediate clarification of a single letter. Never expand an initial."""
+    initial=_name(close_name(previous))
+    full=unicodedata.normalize("NFKC",answer).strip(" 。!")
+    if not re.fullmatch("[a-z]",initial) or not re.fullmatch("[A-Za-z][A-Za-z0-9. +_-]{1,35}",full):
+        return ""
+    name=_name(full)
+    return "关闭 "+full if len(name)>1 and name.startswith(initial) and close_name("关闭 "+full)==full else ""
+
+
+async def close_window(job,app):
+    """Request normal window close exactly once. Leave save dialogs untouched."""
+    flow=job.dialog.work
+    if (not job.live or job.demo or job.point or job.dialog.restored or flow.mode!="new"
+            or flow.effect or flow.action or flow.sequence or flow.pending_write or not app
+            or close_name(flow.utterance)!=app or job.request!=flow.utterance):
+        return None
+
+    def check():
+        if job.kill.stopped or job.reason or not job.panel or not win32gui.IsWindow(job.panel):
+            raise asyncio.CancelledError
+
+    check()
+    job.phase="close"
+    if len(_name(app))<2:
+        if re.fullmatch("[a-z]",_name(app)):
+            flow.close_hint=(flow.utterance,time.monotonic())
+            return "asked","只听到「"+app+"」，要关闭哪个应用？请说完整应用名。"
+        return "asked","请说「关闭」加应用全名。"
+    found=await asyncio.to_thread(windows,app)
+    check()
+    if not found:
+        # No precise match means no permission to close the foreground window.
+        # Preserve ordinary UI requests (e.g. closing a popover) for the planner.
+        registered=await asyncio.to_thread(lambda:any(_name(app) in v for v in _catalog().values()))
+        check()
+        if registered or re.fullmatch(r"[A-Za-z][A-Za-z0-9 .-]*",app):
+            return "partial","没有找到 "+app+" 的可核实窗口，未关闭其他窗口。"
+        return None
+    if len(found)!=1:
+        return "asked",app+" 有多个窗口，请指定要关闭的窗口。"
+    hwnd=found[0]
+    changed="目标窗口已变化，未关闭其他窗口。"
+    if hwnd==job.panel or not matches(hwnd,app):
+        return "partial",changed
+    job.caption=job.dialog.caption=("关闭 "+app)[:32]
+    job.dialog.plan.steps=["核实目标窗口","请求关闭并检查结果"]
+    job.dialog.plan.done=0
+    job.dialog.plan.notes=[]
+    job.publish()
+    job.progress("正在核实 "+app+" 的窗口",True)
+    try:
+        identity=win32process.GetWindowThreadProcessId(hwnd)
+        if win32gui.GetForegroundWindow()!=hwnd or win32gui.IsIconic(hwnd):
+            job.focus_target(hwnd)
+            for _ in range(16):
+                await asyncio.sleep(.075)
+                check()
+                if win32gui.GetForegroundWindow()==hwnd and not win32gui.IsIconic(hwnd):
+                    break
+        current=await asyncio.to_thread(windows,app)
+        check()
+        if (current!=[hwnd] or not matches(hwnd,app) or not win32gui.IsWindowEnabled(hwnd)
+                or win32gui.IsIconic(hwnd) or win32gui.GetForegroundWindow()!=hwnd
+                or win32process.GetWindowThreadProcessId(hwnd)!=identity):
+            return "partial",changed
+        job.dialog.plan.done=1
+        flow.effect="issued"
+        job.publish()
+        check()
+        if (win32gui.GetForegroundWindow()!=hwnd or not win32gui.IsWindowEnabled(hwnd)
+                or win32process.GetWindowThreadProcessId(hwnd)!=identity):
+            flow.effect=""
+            job.save()
+            return "partial",changed
+        win32gui.PostMessage(hwnd,0x0010,0,0)  # WM_CLOSE, never terminate a process.
+        job.decisions["local_steps"]+=1
+        job.progress("已请求关闭，正在核实结果",True)
+        for _ in range(20):
+            await asyncio.sleep(.075)
+            check()
+            gone=not win32gui.IsWindow(hwnd) or win32process.GetWindowThreadProcessId(hwnd)!=identity
+            if gone or not win32gui.IsWindowVisible(hwnd) or win32gui.IsIconic(hwnd):
+                job.dialog.foreground_app=None
+                job.dialog.plan.done=2
+                flow.effect="observed"
+                job.publish()
+                return "done",app+(" 窗口已关闭。" if gone else " 窗口已收起，应用可能仍在后台运行。")
+            if not win32gui.IsWindowEnabled(hwnd):
+                break
+        return "partial","应用还未关闭，可能在等待保存或其他选择。没有丢弃内容或强制退出。"
+    except (OSError,ValueError,win32gui.error):
+        return "partial","未能核实关闭结果，没有重复操作。" if flow.effect else changed
 
 
 def _launchable(name):

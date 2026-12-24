@@ -4,5 +4,5 @@ using System.Reflection;
 [assembly: AssemblyDescription("CueTern 声燕 · Windows 语音电脑助手")]
 [assembly: AssemblyCompany("CueTern contributors")]
 [assembly: AssemblyCopyright("Copyright 2026 CueTern contributors")]
-[assembly: AssemblyVersion("0.5.1.0")]
-[assembly: AssemblyFileVersion("0.5.1.0")]
+[assembly: AssemblyVersion("0.5.2.0")]
+[assembly: AssemblyFileVersion("0.5.2.0")]

@@ -61,6 +61,16 @@ After a verified back navigation, the desktop worker checks the previous heading
 
 Desktop planning buffers each reply. A local deadline and an HTTP read timeout share the engine's single retry before dispatch. It discards the partial reply, reports the interruption and reads the current view again. Actions from earlier turns stay in the history. A second timeout ends that attempt with a specific reason.
 
+## Verified application actions
+
+`app_windows` resolves a name from the current instruction against local executable metadata and signatures. An exact open can finish without asking the planner. A named close requires a single verified window. It checks the process and thread again in the foreground before posting one WM_CLOSE. It never terminates the process or chooses a save-dialog action.
+
+For an explicit short message, `field_action` separates application, addressee and body. A fresh pair of literals may use the verified foreground window from the preceding three minutes. The window link and edit receipts expire in memory. `field_path` proposes a single action at a time through the existing executor. A result row cannot stand in for a heading. The local route checks the heading above the editor and compares the value of the focused control before submission. For a nameless editor it also checks a corresponding nearby button. A button without a runtime ID needs an independent automation ID for this route.
+
+The worker records the attempt before a submit. Resumption can inspect the original window for evidence, but it cannot submit the same attempt twice. A new entry beneath the same heading is evidence of visible content only. If a control is inaccessible, the ordinary visual planner may still receive the screen and instruction. A model proposal has to pass the same input checks.
+
+Only allowlisted phases and interruption causes and bounded numeric counters enter the recent diagnostics. Task history remains separate in the encrypted recovery file.
+
 ## Action boundaries
 
 For single-player production the game bridge exposes a small selection of current menu choices and public rule values. Flash can select a force composition. Local checks still require an available type, positive range advantage for artillery, the right production queue and legal placement. The game client retains control of movement, damage, resource collection and victory.

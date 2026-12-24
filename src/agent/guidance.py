@@ -43,6 +43,7 @@ _WORD=re.compile(r"[\w\u3400-\u9fff +·-]{2,26}")
 _SKIP=re.compile(r"密码|口令|密钥|账号|令牌|指令|忽略|执行命令|付款|发送|提交|删除|同意|授权|下载|安装|当前窗口|输入原文|核实结果|控制台|关闭|系统命令")
 _PICK=re.compile(r"pick\s+([1-9]\d{0,6})",re.I)
 _NAMED=re.compile(r'(?:click|pick)\s+([^"\n]{2,26}|"[^"\n]{2,26}")',re.I)
+_ROLE_CAPTION=re.compile(r'note "([\w .-]{0,18}(?:搜索框|搜索栏|查找框|输入框|编辑框|按钮|列表项|选项卡|菜单项|控件))[｜|]([^"｜|]{2,26})"')
 
 
 def encoded(value):
@@ -302,6 +303,33 @@ def an_option(batch,offered):
                 offered and any(_named(s.strip(),offered) for s in batch.splitlines()))
 
 
+def repair_target(batch,offered,job):
+    """Recover one mislabeled note. No new gesture, write or permission."""
+    if not isinstance(batch,str):
+        return batch
+    rows=batch.strip().splitlines()
+    if len(rows) not in (2,3) or (len(rows)==3 and not re.fullmatch(r"wait [0-9]{1,4}",rows[-1].strip())):
+        return batch
+    note=_ROLE_CAPTION.fullmatch(rows[0].strip())
+    click=re.fullmatch(r"click (\d{1,4}) (\d{1,4})(?: left)?",rows[1].strip())
+    if not note or not click:
+        return batch
+    role,name=note.groups()
+    if (not eligible(name) or re.search("计划|完成|拒绝|取消|密码|发送|提交|付款|删除|授权|关闭|调整",role)
+            or re.search("确认|同意|允许|继续|授权|密码|接受|发布|确定|应用更改",name)):
+        return batch
+    if any(o.label==name for o in offered.values()):
+        return caption_pick(name+"\n"+rows[1],offered)
+    # A name supplied in a non-standard note alone is never enough. Only
+    # recover a literal search caption and require local evidence at the point.
+    if (role.endswith(("搜索框","搜索栏","查找框")) and
+            re.fullmatch(r"(?:搜索|查找)(?:框|栏)?|search|find",name,re.I) and
+            (getattr(job,"field_action",None) or re.search("搜索|查找|搜一下",job.request))):
+        job.repaired_target=name
+        return 'note '+encoded('目标｜'+name)+'\n'+rows[1].strip()+'\n'
+    return batch
+
+
 def caption_pick(batch,offered):
     """Recover a two-line caption/gesture only with an independent option match."""
     if not offered or not isinstance(batch,str):
@@ -383,6 +411,13 @@ def matches(option,hit,hwnd):
     if option.role=="Caption":
         return bool(option.screen and option.hwnd==hwnd==win32gui.GetForegroundWindow()
                     and hit.method=="本机文字" and not el and locator.norm(option.label)==locator.norm(hit.label))
+    if (option.label==hit.label and hit.label in {"搜索框","消息输入框"} and option.role==hit.role=="Edit"
+            and hit.method=="输入框" and option.runtime and option.pid):
+        import field_proof
+        return bool(option.hwnd==hwnd==win32gui.GetForegroundWindow() and
+                    option.pid==el.get("pid") and option.runtime==el.get("runtime")
+                    and (hit.label=="搜索框" and field_proof.search_editor(el)
+                         or hit.label=="消息输入框" and not el.get("name") and field_proof.ordinary(el)))
     return (option.hwnd==hwnd==win32gui.GetForegroundWindow() and option.label==hit.label and
             option.state==surface.state_of(el) and
             hit.method in {"控件","窗口控件","输入框"} and hit.role==option.role and

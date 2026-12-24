@@ -31,6 +31,50 @@ _UNCLEAR=re.compile(r"(?:如果|假如|之前|是否|怎么|如何|请问|等我
                     r"发给|订单|授权|充值|安装|卸载|再发|重新|还是|或者|然后|同时|分别|[?？|\\\r\n])")
 _CHAIN=re.compile(r"[,，;；、]|(?:记得|然后|接着|顺便|说完|并且|再(?:发|找|点击|帮|打开)|发完|发出去|确认一下|别|不用|不要|先不|可以吗|好吗)")
 _BUTTON={"发送","send"}
+_SEND_ID=re.compile(r"send(?:message)?(?:button|btn)?|btnsend|发送",re.I)
+
+
+def send_button(el):
+    return bool(el.get("role")=="Button" and el.get("name","").casefold() in _BUTTON and
+                (not el.get("aid") or _SEND_ID.fullmatch(el["aid"])))
+
+
+STEPS=("在应用内找到指定对象","核实当前对象和输入框","写入并核对原文","触发一次并核实结果")
+
+
+def outline(app):
+    return goal.Outline("desktop","","edit",(),STEPS,"发送消息",app=app,
+                        check="同一对象下出现本次指定的原文")
+
+
+def followup(job):
+    """Carry only an app the user opened. Require a fresh exact object and body."""
+    d=job.dialog
+    flow=d.work
+    if (not job.live or job.demo or job.point or d.restored or d.after_stop or flow.mode!="new"
+            or flow.sequence or flow.action or flow.effect or flow.pending_write):
+        return None
+    source=flow.utterance
+    if not re.fullmatch(r"(?:请|帮我|麻烦你?|现在|直接)*(?:给|向).{2,42}发(?:送|一?[条个句段]).+",source):
+        return None
+    rest=re.sub(r"^(?:请|帮我|麻烦你?|现在|直接)*","",source)
+    if (not _SINGLE.fullmatch(rest) or _UNCLEAR.search(goal.external_text(rest))
+            or goal.PRIVATE.search(rest) or goal.forbid_submit(rest)):
+        return None
+    saved=getattr(d,"foreground_app",None)
+    if not saved:
+        return False
+    app,hwnd,stamp=saved
+    new="在"+app+rest
+    if (not 0<=time.monotonic()-stamp<=180 or hwnd!=win32gui.GetForegroundWindow()
+            or hwnd==job.panel or not app_windows.matches(hwnd,app) or not literal(new,app)):
+        return False
+    flow.bound_app=app,hwnd
+    # Keep the original transcript in the conversation. Only the execution
+    # scope includes the bound application and never an old person's name.
+    job.request=flow.utterance=flow.goal=new
+    flow.strategy=outline(app)
+    return True
 
 
 def _sentence(source,app):
@@ -40,6 +84,10 @@ def _sentence(source,app):
     if not sep or not _ORDER.fullmatch(left.replace(" ","")) or source.count(app)!=1:
         return None
     tail=tail.strip()
+    # Speech recognition may put a clause boundary after the application.
+    # Only remove a connector immediately before an explicit addressee.
+    tail=re.sub(r"^(?:(?:里面|里|中|上)\s*)?[,，。]?\s*(?:然后|接着|并且|再)?\s*"
+                r"(?:请|帮我|麻烦你?)?\s*(?=给|向)","",tail)
     m=_SINGLE.fullmatch(tail)
     if not m:
         return None
@@ -69,9 +117,9 @@ def literal(source,app):
             re.search(r"^(?:他|她|它|大家|你们|他们|朋友|同事|群里|某人|联系人|某个|最近的人)$|和|与|以及|还有",item)):
         return None
     body=m["body"]
-    quoted=re.fullmatch(r'「([^」]+)」|『([^』]+)』|“([^”]+)”|"([^"]+)"',body)
+    quoted=re.fullmatch(r'(?:「([^」]+)」|『([^』]+)』|“([^”]+)”|"([^"]+)")[。！!]?',body)
     if quoted:
-        body=body[1:-1]
+        body=next(part for part in quoted.groups() if part)
     elif _CHAIN.search(body) or re.search(r'[「」『』“”"‘’]',body):
         return None
     if (not body.strip() or len(body)>60 or body==item or goal.PRIVATE.search(body)
@@ -186,29 +234,32 @@ class FieldAction:
                     and not job.dialog.restored and not job.point and job.live and not job.demo
                     and literal(source,self.app)==(self.item,self.body))
 
-    async def visible(self,job):
+    async def visible(self,job,editor=None):
         if not self.current(job):
             return False,False
         rows=await job.locator.native.ask(dict(op="find",hwnd=self.hwnd,edit=False,
-                    proof=True,names=[self.item,self.body]))
+                    proof=True,body=self.body,names=[self.item,self.body]))
         if not self.current(job) or not rows or len(rows)>=48:
             return False,False
         l,t,r,b=win32gui.GetWindowRect(self.hwnd)
         # A list row elsewhere in the app does not identify the current editor.
-        x=self.field.get("x",l)
-        right=x+self.field.get("w",r-l)
-        top=self.field.get("y",b)
+        area=editor or self.field
+        x=area.get("x",l)
+        right=x+area.get("w",r-l)
+        top=area.get("y",b)
         headers=[]
         bodies=[]
         for el in rows:
-            if not el.get("proof") or el.get("role") not in {"Header","HeaderItem","Text","TitleBar"}:
+            history=bool(el.get("history") and el.get("role") in {"ListItem","DataItem","Text"}
+                         and same(el,self.body) and el.get("pid") and el.get("pid")==area.get("pid"))
+            if not history and (not el.get("proof") or el.get("role") not in {"Header","HeaderItem","Text","TitleBar"}):
                 continue
             cx=round(el["x"]+el["w"]*.5)
             cy=round(el["y"]+el["h"]*.5)
             if (not x-16<=cx<=right+16 or cy>=top or job.inside((cx,cy))
                     or root_at((cx,cy))!=self.hwnd):
                 continue
-            if same(el,self.item) and t<=cy<t+(b-t)*.29:
+            if not history and same(el,self.item) and t<=cy<t+(b-t)*.29:
                 headers.append(cy)
             if same(el,self.body):
                 bodies.append(cy)
@@ -216,7 +267,7 @@ class FieldAction:
 
     async def lookup(self,job,el,text):
         if (text!=self.item or not self.current(job) or self.receipt or self.pending or job.dialog.work.effect
-                or not el or not field_proof.search_editor(el)):
+                or not el or not field_proof.search_editor(el,job)):
             return None
         ticket=await field_proof.before(job,text)
         if not ticket:
@@ -251,11 +302,17 @@ class FieldAction:
                 or job.locator.bound!=self.hwnd or hit.label.casefold() not in _BUTTON
                 or not same(data,hit.label) or data.get("pid")!=self.receipt.pid
                 or not job.locator.verify() or root_at((hit.x,hit.y))!=self.hwnd
-                or not re.fullmatch(r"(?:send(?:message)?(?:button|btn)?|btnsend|发送)?",data.get("aid") or "",re.I)):
+                or not send_button(data)):
             return False
-        f=self.field
-        return (f["x"]-12<=hit.x<=f["x"]+f["w"]+142 and
-                f["y"]-10<=hit.y<=f["y"]+f["h"]+116)
+        return self.near_editor(hit.x,hit.y)
+
+    def near_editor(self,x,y):
+        return self.adjacent(self.field,x,y)
+
+    @staticmethod
+    def adjacent(f,x,y):
+        return bool(f and f["x"]-12<=x<=f["x"]+f["w"]+142 and
+                    f["y"]-10<=y<=f["y"]+f["h"]+116)
 
     async def verify(self,job,cmd,hit):
         if self.pending and not self.receipt and not await self.recover(job):

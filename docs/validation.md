@@ -1,5 +1,13 @@
 # Validation notes
 
+## Application lookup and interruption checks
+
+After `scripts/build.ps1`, run `scripts/check-fields.ps1` on a Windows desktop. The small WPF fixture must be in the foreground. If the build console lacks activation rights, select the window titled **CueTern · 本机定位自检（虚构数据）** within 45 seconds. It runs 11 checks against the built Locate.exe, including a tall editor, a password field excluded from results, a list item sharing the heading text, exact field readback and a new history row. It changes only its own sample data. No keyboard or mouse input is injected.
+
+The separate in-memory `test_field_path` suite runs the worker, planner, control checks and executor with fictional data. On one Windows run of the 0.5.2 candidate, five full trials each completed four steps with six local actions, one simulated submission and zero model calls. Median elapsed time was 1.58 seconds, ranging from 1.53 to 1.61 seconds. There was no connection to a messaging service. This measures a controlled example, not a real application's reliability or latency.
+
+The generated-surface trial at base seed 8520 also passed eight cases and all 19 desktop targets. Median elapsed time was 11.15 seconds. The 40 Flash requests reported 55,467 tokens in total. Those numbers describe a separate online test with generated inputs.
+
 ## Planning and completion checks
 
 Use the validation app directory produced by the test script. The editor check opens its own WPF form on the foreground desktop. The three online commands require a configured DeepSeek account and incur usage. They share generated task data and, for the desktop benchmark, generated screen images. The desktop input sink and research pages are in memory.

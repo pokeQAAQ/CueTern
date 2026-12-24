@@ -14,6 +14,27 @@ class OutcomeTests(IsolatedAsyncioTestCase):
         self.emit=self.enterContext(patch.object(worker,"send"))
         self.job=make_job("查看任务进度")
 
+    async def test_interrupt_diagnostics_never_write_free_text(self):
+        j=self.job
+        j.phase="search_box"
+        j.interrupt_source="speech"
+        j.decisions.update(missing_labels=2,repairs=1,local_steps=4)
+        j.task=asyncio.create_task(asyncio.sleep(0,result=("paused","听到说话，已暂停。")))
+        await j.finish()
+        row=j.dialog.diagnostics[-1]
+        self.assertEqual((row["phase"],row["interrupt"],row["missing_labels"],row["repairs"],row["local_steps"]),
+                         ("search_box","speech",2,1,4))
+        j.phase=j.interrupt_source=j.request
+        j.dialog.record(j,"paused")
+        self.assertNotIn(j.request,str(j.dialog.diagnostics))
+
+    async def test_emergency_stop_is_identified_separately(self):
+        j=self.job
+        j.task=asyncio.create_task(asyncio.sleep(1))
+        j.abort("stopped","已通过双击 Esc 停止。")
+        await j.finish()
+        self.assertEqual(j.dialog.diagnostics[-1]["interrupt"],"escape")
+
     async def test_repeated_failure_keeps_checked_count_and_next_generic_step(self):
         j=self.job
         j.dialog.plan.steps=["打开列表","核实交付编号"]

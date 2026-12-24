@@ -39,6 +39,9 @@ def normalize(text):
     text=re.sub(r"(?<=[，。！？：]) +","",text)
     text=re.sub(r"(?:木木|沐沐|慕慕|穆穆|牧牧|目目|m[uU]\s*m[uU])\s*模拟器","MuMu模拟器",text,flags=re.I)
     text=re.sub(r"(?<![A-Za-z])F\s*G\s*O(?![A-Za-z])","FGO",text,flags=re.I)
+    text=re.sub(r"^((?:请|帮我|现在|就在|在|回到|切到|看一下|看看)*当前)见面"
+                r"(?=(?:里面?|上|中)?[，, ]*(?:发[一送个句条]|搜|查找|输入|点击|滑|往[上下]|选择|找|有|显示))",
+                r"\1界面",text)
     return text
 
 

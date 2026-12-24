@@ -121,6 +121,7 @@ class Planner:
 
     async def stream(self, messages, *, images=(), max_tokens=600, **kwargs):
         self.job.chosen_control=None
+        self.job.repaired_target=""
         if getattr(self.job,"back_once",False):
             self.job.back_once=False
             yield "press escape\n"
@@ -135,6 +136,14 @@ class Planner:
             async for packet in self.inner.stream(messages, images=images, max_tokens=max_tokens):
                 yield packet
             return
+        path=getattr(self.job,"field_path",None)
+        if path:
+            batch=await path.next_step(self.job,self.job.brain.ring.newest(),self.coordinate_space)
+            if batch:
+                if not batch.startswith(("wait ","done ")):
+                    self.job.decisions["local_steps"]+=1
+                yield batch
+                return
         entry=getattr(self.job,"entry",None)
         if entry and entry.pending and not self.job.kill.stopped:
             # A typed search without its Return is incomplete. The normal
@@ -211,7 +220,10 @@ class Planner:
             from httpx import ReadTimeout
             raise ReadTimeout("Desktop planning request timed out") from exc
         # If the planner changed its mind, do not click before asking.
-        batch=guidance.caption_pick(batch,offered)
+        raw_batch=batch
+        batch=guidance.caption_pick(guidance.repair_target(batch,offered,self.job),offered)
+        if raw_batch!=batch and not batch.startswith("wait ") and hasattr(self.job,"decisions"):
+            self.job.decisions["repairs"]=self.job.decisions.get("repairs",0)+1
         commands = batch.splitlines()
         ask = [s for s in commands if s.strip().startswith("say ") and re.search("[?？｜|]|请确认|请选择|不确定",s)]
         # A question or seek replaces the rest of the batch. Only observations

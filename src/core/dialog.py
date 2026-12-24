@@ -29,10 +29,15 @@ def diagnostic(row):
     for k,choices in (("status",{"done","partial","error","paused","asked","stopped","unverified","cancelled"}),
                       ("mode",{"new","retry","continue","choice","handled","clarify"}),
                       ("cause",set(outcomes.REASONS)),
+                       ("phase",{"application","search_box","query","result","heading","editor","body",
+                                 "submit","observed","close","planning","screen","web"}),
+                       ("interrupt",{"speech","audio","escape","replacement","panel","microphone",
+                                     "disconnected","stop","window","other"}),
                       ("path",{"desktop","web","single","reference","local"})):
         if isinstance(row.get(k),str) and row[k] in choices:
             result[k]=row[k]
     for k in ("ms","calls","inputs","outputs","reasoning","thoughts","searches","fetches","unknown",
+              "missing_labels","repairs","local_steps",
               "zooms","turns","choices","chosen","fallback","misses","done","steps","voice","pending"):
         n=row.get(k)
         if type(n) is int and 0<=n<2**31:
@@ -108,11 +113,16 @@ class Conversation:
         self.recent = []
         self.meter = Meter()
         self.diagnostics=[]
+        # Only a recently opened and verified live window can supply the app
+        # for a follow-up command. This handle is never restored from disk.
+        self.foreground_app=None
         self.work = Work()
         self.caption=""
 
     def submit(self, msg):
         text = msg.get("text", "").strip()[:4000]
+        if self.status=="stopped" or not msg.get("live") or msg.get("point") or self.restored:
+            self.foreground_app=None
         prior=self.work.goal
         self.work.begin(self,msg)
         # Keep the human-visible conversation. An unrelated instruction must
@@ -228,7 +238,11 @@ class Conversation:
         route=("single" if getattr(job,"in_match",False) else
                "reference" if job.research_used and not job.brain and not job.strategy else
                "desktop" if job.brain else "web" if job.strategy and job.strategy.scope=="web" else "local")
+        interrupt=getattr(job,"interrupt_source","")
+        if status=="paused" and not interrupt:
+            interrupt="window" if job.blocker in {"window","covered","changed"} else "other"
         row=diagnostic(dict(diff,**job.decisions,status=status,mode=self.work.mode,path=route,
+                          phase=getattr(job,"phase",""),interrupt=interrupt,
                          cause=job.edit_issue or job.blocker,ms=int(1000*(job.loop.time()-job.begin_time)),
                          turns=job.turn,done=self.plan.done,steps=len(self.plan.steps),
                          voice=int(job.spoken),pending=int(bool(self.work.pending_write))))

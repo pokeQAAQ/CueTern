@@ -103,6 +103,23 @@ def number_forms(s):
     return _NUM.sub(number,s)
 
 
+_SHORT_APP=re.compile(r"((?:请|帮我|麻烦你?|现在|直接)*(?:打开|启动|切到|切换到|关闭|关掉))([a-z])(\2?)(吧|一下)?")
+_RECIPIENT=re.compile(r"(?:给|向)(?!我(?:打开|进入|切换|切到))(.{2,38}?)(?:里|中)?(?:发送|发一?[条个句段]|发消息)")
+
+
+def short_app(text):
+    return bool(not re.search("[?？]",text) and _SHORT_APP.fullmatch(key(text)))
+
+
+def addressee(text):
+    # A speaker may dictate an instruction as literal text. Do not interpret
+    # a name within a quoted example, a search or a body as a destination.
+    match=_RECIPIENT.search(text)
+    if not match or re.search(r'写|输入|键入|打字|搜索|查找|听写|复制|粘贴|发送|[「“"『]',text[:match.start()]):
+        return ""
+    return match[1].strip(' 「」“”"『』,，').casefold()
+
+
 def reconcile(first,second):
     """Keep the streaming version for short commands and exact strings.
 
@@ -111,10 +128,22 @@ def reconcile(first,second):
     """
     first,second=normalize(first or ""),normalize(second or "")
     a,b=key(first),key(second)
+    dest,other=addressee(first),addressee(second)
+    if dest and other and dest!=other:
+        return "","recipient"
     if not a or not b or a==b:
         return first,"agree" if a and a==b else "stream"
     if _DANGER.search(a+b) and bool(_NEGATIVE.search(a))!=bool(_NEGATIVE.search(b)):
         return "","conflict"
+    one,two=_SHORT_APP.fullmatch(a),_SHORT_APP.fullmatch(b)
+    if one and two and one[1]==two[1] and one[2]==two[2] and one[4]==two[4]:
+        # Require a complete reading. A single initial alone never expands
+        # into an application name and no prefix search takes place.
+        if not one[3] and two[3] and short_app(first) and short_app(second):
+            return second,"review"
+        return first,"stream"
+    if dest or other:
+        return first,"stream"
     if _LITERAL.search(first) or _LITERAL.search(second):
         return first,"stream"
     if len(a)>6 and len(b)>6:

@@ -34,16 +34,35 @@ class Ticket:
         """Validate a second independent UIA focus reading at dispatch time."""
         return bool(self._job==id(job) and self._expected==text and self._expires>time.monotonic()
                     and _ready(job,self.hwnd,self._native) and editor and editor.get("runtime")==self.runtime
-                    and editor.get("pid")==self.pid and (search_editor(editor) if self.lookup else ordinary(editor)))
+                    and editor.get("pid")==self.pid and (search_editor(editor,job) if self.lookup else ordinary(editor)))
 
 
-def search_editor(editor):
+def search_editor(editor,job=None):
     """A local application search role. Browser toolbars never qualify here."""
     from search_entry import search_control
     label=(editor.get("name") or "")+" "+(editor.get("aid") or "")
-    return bool(editor.get("role")=="Edit" and editor.get("enabled") and editor.get("secure") is False
-                and not editor.get("toolbar") and not goal.PRIVATE.search(label)
-                and not risky(label) and search_control(editor))
+    if (editor.get("role")!="Edit" or not editor.get("enabled") or editor.get("secure") is not False
+            or not editor.get("runtime") or editor.get("toolbar") or goal.PRIVATE.search(label)
+            or risky(label) or re.search(r"地址栏|网址栏|密码|控制台|命令行|addressbar|urlbar|omnibox|password",label,re.I)):
+        return False
+    if search_control(editor) or (editor.get("searchRole") and not editor.get("name")):
+        return True
+    # Some desktop clients expose only an exact accessible name. A name
+    # never binds a general search field. This exception needs the same
+    # unique, bounded edit found in the current verified application.
+    path=getattr(job,"field_path",None)
+    bound=getattr(path,"plain_search",None)
+    if bound and not editor.get("aid") and editor.get("pid"):
+        import locator
+        return bool(path.action.current(job) and locator._same_control(bound,editor))
+    # Compound Windows/Qt identifiers may be prefixed by the containing panel.
+    # A label without a corroborating search role or exact leaf ID is insufficient.
+    leaf=re.split(r"[.\\/:]",editor.get("aid") or "")[-1]
+    leaf=re.sub("[-_ ]","",leaf).casefold()
+    name=re.sub(r"\s+","",editor.get("name") or "").casefold()
+    return bool(re.fullmatch(r"(?:搜索|查找)(?:框|栏|联系人)?|search(?:box|contacts)?|find",name)
+                and leaf in {"searchbar","searchedit","searchbox","searchfield","searchinput",
+                             "searchlineedit","searchtextbox","findbox","findedit"})
 
 
 def ordinary(editor):
@@ -51,7 +70,8 @@ def ordinary(editor):
     return bool(editor.get("role")=="Edit" and editor.get("enabled") and editor.get("secure") is False
                 and not editor.get("toolbar") and not editor.get("searchRole") and not goal.PRIVATE.search(label)
                 and not risky(label) and not re.search(
-                    r"密码|签名|代码|命令|控制台|终端|shell|console|command|script|path|地址|网址|搜索|收件人|金额|账号|账户",
+                    r"密码|签名|代码|命令|控制台|终端|shell|console|command|script|path|地址|网址|搜索|查找|收件人|金额|账号|账户|"
+                    r"password|search|findbox|addressbar|urlbar|omnibox|recipient|account|amount",
                     label,re.I))
 
 

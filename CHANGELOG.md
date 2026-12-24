@@ -1,5 +1,13 @@
 # Changelog
 
+## 0.5.2 · App lookup and voice follow-ups
+
+- Keep the application, destination and short message separate. A local route checks a unique result, the active heading, a clean editor and the exact text before a single button action. It checks for new visible content afterwards.
+- Reuse the same verified foreground window for up to three minutes. A new request must specify a fresh destination and body. Preserve unrelated searches and drafts.
+- Reconcile repeated letters in short application commands and ask when local speech decoders hear different recipients. An ordinary close request checks the intended window and distinguishes closing from hiding.
+- Repair a mislabeled search caption only with fresh local evidence. Record the execution phase, interruption source and bounded counters for troubleshooting.
+- Add isolated pipeline tests and a Windows fixture that exercises the built accessibility helper with fictional data.
+
 ## 0.5.1 · Understanding unfamiliar controls
 
 - Let the planner compare current labels, positions and discrete switch or selection states. Resolve clear ordinal requests locally. Recheck the window, state and target before input.

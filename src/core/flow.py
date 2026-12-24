@@ -128,6 +128,8 @@ class Work:
         self.strategy=None
         self.planning=None
         self.field_session=None
+        self.bound_app=None
+        self.close_hint=None
         self.field_stamp=0
         self.pending_write=None
         self.last_write=None
@@ -156,6 +158,11 @@ class Work:
         status=dialog.status
         previous=self.goal
         recovery=self.recovery
+        hint,self.close_hint=self.close_hint,None
+        if (hint and status=="asked" and not dialog.restored and dialog.live and msg.get("live") is True
+                and not msg.get("point") and previous==hint[0] and 0<=time.monotonic()-hint[1]<=30):
+            import app_windows
+            incoming=app_windows.complete_close(previous,incoming) or incoming
         self.utterance=incoming
         self.mode=command(incoming) if incoming else "continue"
         if (self.field_session and not self.mode and incoming and dialog.live and msg.get("live") is True
@@ -238,6 +245,7 @@ class Work:
                 r"(?:你自己|请|帮我|你|先|直接|把它)*(?:开机|启动|打开|开|开起来)(?:吧|啊|它|一下)*",key(incoming)):
             request=parse("打开MuMu模拟器")
         self.mode="new"
+        self.bound_app=None
         self.field_stamp=0
         self.strategy=None
         self.planning=None

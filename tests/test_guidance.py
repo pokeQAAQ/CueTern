@@ -28,6 +28,25 @@ class Guidance(unittest.IsolatedAsyncioTestCase):
                     inside=lambda p:False,kill=NS(stopped=False),locator=NS(native=native),
                     brain=NS(_stopping=lambda:False,trail=NS(avoid=lambda name:False)))
 
+    def test_nonstandard_note_never_creates_an_unverified_click(self):
+        self.job.request="在应用内搜索周末安排"
+        self.job.repaired_target=""
+        note='note "云舟台搜索框｜搜索"\nclick 135 64'
+        self.assertEqual(g.repair_target(note,{},self.job),'note "目标｜搜索"\nclick 135 64\n')
+        self.assertEqual(self.job.repaired_target,"搜索")
+        for value in (note.replace("｜搜索","｜付款"),note.replace("搜索框","密码框"),
+                      note+"\npress return",note+"\nclick 135 64",note.replace("click ","double ")):
+            self.job.repaired_target=""
+            self.assertEqual(g.repair_target(value,{},self.job),value)
+            self.assertFalse(self.job.repaired_target)
+        self.job.request="打开日历"
+        self.assertEqual(g.repair_target(note,{},self.job),note)
+
+    def test_note_can_only_recover_matching_offered_control(self):
+        text='note "页面按钮｜'+self.a.label+'"\nclick 123 456 left'
+        self.assertEqual(g.repair_target(text,self.options,self.job),"pick 21")
+        self.assertEqual(g.repair_target(text.replace("123 456","190 101"),self.options,self.job),"wait 120\n")
+
     def test_current_label_and_number_must_both_match(self):
         valid='{"name":"保养记录","pick":21}'
         self.assertEqual(g.selected(valid,self.options,self.q),21)

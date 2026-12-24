@@ -214,9 +214,12 @@ class Phone:
         async def decide():
             value=""
             try:
-                # Wait only for longer utterances, bounded by the latest turn.
+                # An isolated letter can lose a repeated syllable. Allow a
+                # small review window, never delay a stop or interruption.
                 if other.done():
                     value=other.result()
+                elif proofread.short_app(text):
+                    value=await asyncio.wait_for(asyncio.wrap_future(other),.16)
                 elif len(key(text))>6:
                     value=await asyncio.wait_for(asyncio.wrap_future(other),min(.32,.018*length))
             except (Exception,asyncio.CancelledError):
@@ -226,7 +229,9 @@ class Phone:
                 return
             best,reason=proofread.reconcile(text,value)
             if not best:
-                self.emit(self,"unclear",turn,dict(text="没听清是要执行还是不要，请再说一次。"))
+                message=("两次听到的名字不同，请再说一遍对象和内容。" if reason=="recipient" else
+                         "没听清是要执行还是不要，请再说一次。")
+                self.emit(self,"unclear",turn,dict(text=message))
             elif overlap and is_own_voice(best,overlap):
                 self.emit(self,"echo",turn,{})
             else:

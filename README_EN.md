@@ -22,6 +22,8 @@ The overlay summarizes your request locally and shows elapsed time and the curre
 
 ## Capabilities
 
+For a two-part request, try **打开云舟台** followed by **给春日小组发一句『晚安』**. These names are fictional. The second instruction names both a recipient and a short message. CueTern checks the same foreground application, looks for a unique result, verifies the heading and preserves an existing draft. On supported controls this can complete locally. Live mode can actually send the text. A new entry on screen does not prove delivery to the recipient.
+
 Try **搜索潮汐成因，分别打开前两条结果，比较它们的解释，用两句话告诉我**. This asks for a two-sentence comparison of the first two results about tides. CueTern sends the topic to search, keeps the remaining instructions in the task and checks which documents it actually read. Two excerpts from one page count as one source.
 
 The same planner handles desktop work. For example, **在当前窗口找到下周安排，在备注里填入『下午三点』，不要提交** asks it to find next week’s schedule and fill a note as a draft. On supported Windows controls it checks the exact value locally. Custom controls can limit that check.

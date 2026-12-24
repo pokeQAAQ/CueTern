@@ -83,10 +83,11 @@ class Locate {
                 var secure=el.IsPassword;
                 var label=secure?"":el.Name??"";
                 if(label.Length>96)label="";
-                bool toolbar=focus && !secure && (type=="Edit" || type=="ComboBox") && InBrowserToolbar(node,GetForegroundWindow());
+                bool edit=!secure && (type=="Edit" || type=="ComboBox");
+                bool toolbar=edit && InBrowserToolbar(node,GetForegroundWindow());
                 items.Add(new{role=type,name=label,aid=secure?"":el.AutomationId,enabled=el.IsEnabled,secure=secure,toolbar=toolbar,pid=el.ProcessId,
                               runtime=!secure && (!focus || el.HasKeyboardFocus)?RuntimeKey(node):"",
-                              searchRole=focus && !secure && SearchRole(node),state=secure?"":Mark(node,el.ControlType),
+                              searchRole=edit && SearchRole(node),state=secure?"":Mark(node,el.ControlType),
                               x=rect.X,y=rect.Y,w=rect.Width,h=rect.Height});
                 if(focus || secure)break;
             }
@@ -125,7 +126,9 @@ class Locate {
                 var e=n.Current;
                 if(e.IsPassword || e.IsOffscreen)continue;
                 var rect=e.BoundingRectangle;
-                if(rect.IsEmpty || rect.Width<4 || rect.Height<4 || rect.Width>3600 || rect.Height>180)continue;
+                bool field=r.ContainsKey("fields") && (bool)r["fields"] && e.ControlType==ControlType.Edit;
+                if(rect.IsEmpty || rect.Width<4 || rect.Height<4 || rect.Width>3600 || rect.Height>(field?640:180))continue;
+                if(field && e.ProcessId!=root.Current.ProcessId)continue;
                 // Some WPF ScrollViewers return IsOffscreen=false even for a
                 // row many screens below their clip. Require the physical
                 // center to be in this window and within its scroll parents.
@@ -135,13 +138,17 @@ class Locate {
                 bool clipped=false;
                 bool proof=r.ContainsKey("proof") && (bool)r["proof"];
                 bool topLevel=false;
+                bool history=false;
+                bool body=proof && r.ContainsKey("body") && e.Name==Convert.ToString(r["body"]);
                 for(int level=0;level<24;level++){
                     ancestor=TreeWalker.ControlViewWalker.GetParent(ancestor);
                     if(ancestor==null)break;
                     if(Automation.Compare(root,ancestor)){topLevel=true;break;}
                     if(proof){
                         var kind=ancestor.Current.ControlType;
-                        if(kind==ControlType.List || kind==ControlType.ListItem || kind==ControlType.DataItem ||
+                        if(body && (kind==ControlType.List || kind==ControlType.ListItem || kind==ControlType.DataItem)){
+                            history=true;
+                        }else if(kind==ControlType.List || kind==ControlType.ListItem || kind==ControlType.DataItem ||
                            kind==ControlType.Tree || kind==ControlType.TreeItem || kind==ControlType.Edit ||
                            kind==ControlType.Document || kind==ControlType.Menu || kind==ControlType.MenuItem ||
                            kind==ControlType.Button || kind==ControlType.ComboBox){clipped=true;break;}
@@ -155,8 +162,10 @@ class Locate {
                 var aid=e.AutomationId??"";
                 result.Add(new{role=e.ControlType.ProgrammaticName.Replace("ControlType.",""),
                     pid=e.ProcessId,runtime=RuntimeKey(n),state=Mark(n,e.ControlType),
+                    toolbar=field && InBrowserToolbar(n,h),searchRole=field && SearchRole(n),
                     name=name.Length<=96?name:"",aid=aid.Length<=96?aid:"",secure=false,
-                    proof=proof && topLevel,enabled=e.IsEnabled,x=rect.X,y=rect.Y,w=rect.Width,h=rect.Height});
+                    proof=proof && topLevel && !history,history=history && topLevel,
+                    enabled=e.IsEnabled,x=rect.X,y=rect.Y,w=rect.Width,h=rect.Height});
             }catch(ElementNotAvailableException){}
         }
         return h==GetForegroundWindow()?result:new List<object>();

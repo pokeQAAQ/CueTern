@@ -241,7 +241,7 @@ def _conflicts(items,point,label):
     return False
 
 
-def native_match(items, point, label):
+def native_match(items, point, label, *, bound_editor=None):
     x,y = point
     expected = variants(label)
     kind=field_intent(label)
@@ -251,12 +251,22 @@ def native_match(items, point, label):
             continue
         if el["secure"]:
             raise Protected("密码框")
+        if bound_editor is not None:
+            # The local route saw this unnamed edit in its application's
+            # layout. Never infer its role just from a model-provided label.
+            import field_proof
+            if (not el.get("name") and el.get("pid") and el.get("runtime")
+                    and _same_control(bound_editor,el) and 20<=w<=3600 and 10<=h<=640
+                    and (label=="消息输入框" and field_proof.ordinary(el)
+                         or label=="搜索框" and field_proof.search_editor(el))):
+                return Hit(round(l+w*.5),round(t+h*.5),label,"输入框","Edit",el)
+            continue
         field=field_match(el,kind)
         if field and el["enabled"] and 20<=w<=3600 and h<=125:
             # Place editable focus away from the clear, mic or dropdown icons.
             return Hit(round(l+w*.42),round(t+h*.5),label,"输入框",el["role"],el)
         max_width=min(820,max(380,h*12)) if el["role"] in {"Button","ListItem","Hyperlink","TabItem"} else 380
-        if (el["role"] not in ROLES and el["role"]!="Edit") or (w>max_width and el["role"]!="Edit") or h>128:
+        if (el["role"] not in ROLES and el["role"]!="Edit") or (w>max_width and el["role"]!="Edit") or h>(640 if el["role"]=="Edit" else 128):
             continue
         name = el["name"].strip()
         if not name or norm(name) not in expected:
@@ -619,7 +629,11 @@ class Locator:
             changed=_frame_changed(shot,img,area)
         ox,oy=origin[0]+area[0],origin[1]+area[1]
         items=await self.native.ask(dict(op="point",x=x,y=y))
-        hit=native_match(items,point,label)
+        editor=getattr(getattr(self.job,"field_path",None),"bound_editor",None)
+        hit=native_match(items,point,label,bound_editor=editor)
+        if editor is not None and not hit:
+            raise Changed("编辑框身份已变化，正在重新核实。")
+        repaired=bool(label and label==getattr(self.job,"repaired_target",""))
         pilot=getattr(self.job,"pilot",None)
         candidate=getattr(pilot,"hit",None)
         canvas=bool(candidate and not getattr(pilot,"disabled",True) and candidate.method=="本机文字")
@@ -627,7 +641,7 @@ class Locator:
             raise Protected("文字所在位置与系统控件不一致，已暂停。")
         # A window-wide name lookup could jump from an in-game close glyph
         # to the OS caption button. Probe the requested area itself instead.
-        if not hit and self.last_window and "关闭" not in label and not canvas:
+        if not hit and self.last_window and "关闭" not in label and not canvas and not repaired:
             hit=await self.look_up(self.last_window,label)
         # Only an independently named control or a second local read of a
         # known caption may survive a redraw outside the target.
@@ -648,6 +662,11 @@ class Locator:
                 enlarged=crop.resize((crop.width*2,crop.height*2),Image.Resampling.LANCZOS)
                 lines=await self.native.read(enlarged,label)
                 hit=ocr_match(lines,label,(ox,oy),point,2)
+        if repaired:
+            if (not hit or hit.method not in {"控件","输入框","本机文字"} or norm(hit.label)!=norm(label)
+                    or math.dist((hit.x,hit.y),point)>72 or _conflicts(items,point,label)
+                    or root_at((hit.x,hit.y))!=self.last_window):
+                raise Protected("搜索目标没有通过本机位置复核。")
         if canvas:
             if (not hit or hit.method!="本机文字" or norm(hit.label)!=norm(candidate.label)
                     or math.dist((hit.x,hit.y),(candidate.x,candidate.y))>12
@@ -739,7 +758,9 @@ class Locator:
                     or not self.verify()):
                 return False
             if hit.element:
-                match=native_match(items,point,hit.label)
+                editor=hit.element if hit.method=="输入框" and not hit.element.get("name") and (
+                    getattr(getattr(self.job,"field_path",None),"bound_editor",None) is not None) else None
+                match=native_match(items,point,hit.label,bound_editor=editor)
                 return bool(match and _same_control(hit.element,match.element))
             actual=_surface_control(items,point)
             return (not _conflicts(items,point,hit.label) and

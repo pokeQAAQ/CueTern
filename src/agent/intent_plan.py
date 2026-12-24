@@ -143,6 +143,19 @@ async def understand(job,info=None):
         named=await asyncio.to_thread(app_windows.mentioned,job)
         if job.kill.stopped or job.reason:
             raise asyncio.CancelledError
+        if named:
+            import field_action
+            if app_windows.open_only(raw,named):
+                flow.strategy=Outline("desktop","","open",(),("核实应用已在前台",),
+                                      "打开 "+named,app=named)
+                flow.planning=None
+                return flow.strategy
+            if field_action.literal(raw,named):
+                # Both literals come from one instruction. No model needs the
+                # destination or the text to prepare this sequence.
+                flow.strategy=field_action.outline(named)
+                flow.planning=None
+                return flow.strategy
     if model:
         job.progress("正在理解你的目标，拆分步骤")
         payload={"用户要求":goal.external_text(raw),"可用范围":scope}

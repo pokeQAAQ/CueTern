@@ -1,6 +1,7 @@
 """One private stdio connection per panel. A stopped plan is never resumed blindly."""
 import argparse
 import asyncio
+import time
 import json
 import os
 from pathlib import Path
@@ -47,7 +48,9 @@ import research
 import guidance
 import surface
 import field_proof
+import field_action
 from field_action import FieldAction
+import field_path
 import desktop_trail
 import gpu
 from pace import Momentum,caption
@@ -738,6 +741,8 @@ class PanelBrain(Brain):
 
     async def relocate(self,cmd,frame,assessment,plan):
         label, self.pending_label = self.pending_label, ""
+        if not label and hasattr(self.job,"decisions"):
+            self.job.decisions["missing_labels"]=self.job.decisions.get("missing_labels",0)+1
         chosen,self.job.chosen_control=getattr(self.job,"chosen_control",None),None
         old = await assessment if assessment else None
         if old and old.action == "deny":
@@ -1167,7 +1172,8 @@ class Job:
         self.loop = asyncio.get_running_loop()
         self.begin_time=self.loop.time()
         self.start_usage=dialog.meter.report()
-        self.decisions=dict(choices=0,chosen=0,misses=0,fallback=0)
+        self.decisions=dict(choices=0,chosen=0,misses=0,fallback=0,missing_labels=0,repairs=0,local_steps=0)
+        self.interrupt_source=""
         self.blocker=""
         self.task = self.brain = None
         self.reason = None
@@ -1203,6 +1209,8 @@ class Job:
         self.pinned_edit=None
         self.edit_issue=""
         self.field_action=None
+        self.field_path=None
+        self.phase=""
         self.draft=goal.forbid_submit(dialog.work.goal)
         self.watch = None
         self.auto_voice = msg.get("autoVoice") is True
@@ -1267,6 +1275,8 @@ class Job:
     def abort(self, status, why):
         if self.reason is not None:
             return
+        if status=="stopped" and why=="已通过双击 Esc 停止。":
+            self.interrupt_source="escape"
         self.reason = (status, why)
         self.kill.trigger(why)
         if self.task and not self.task.done():
@@ -1389,16 +1399,22 @@ class Job:
             if monitor and monitor.error:
                 return "paused","无法接收紧急停止按键，已暂停。"
             self.progress("正在定位 "+app)
-            hwnd=await app_windows.ensure(self,app)
+            self.phase="application"
+            bound=self.dialog.work.bound_app
+            if bound:
+                name,hwnd=bound
+                if app!=name or hwnd!=win32gui.GetForegroundWindow() or not app_windows.matches(hwnd,app):
+                    return "partial","刚才的应用已切换，未向其他窗口输入。"
+            else:
+                hwnd=await app_windows.ensure(self,app)
             if self.kill.stopped or self.reason:
                 raise asyncio.CancelledError
             if hwnd and hwnd==win32gui.GetForegroundWindow() and app_windows.matches(hwnd,app):
                 self.opened=app
                 self.app_window=hwnd
+                self.dialog.foreground_app=(app,hwnd,time.monotonic())
                 self.progress("已核实 "+app+" 在前台",True)
-                if self.strategy.aim=="open" and re.fullmatch(
-                        r"(?:麻烦|帮我|请|你|给我|先|现在|直接)*(?:启动|切到|打开|切换到|进入|调出)\s*"+
-                        re.escape(app)+r"(?:吧|一下)?[。！! ]*",self.request,re.I):
+                if self.strategy.aim=="open" and app_windows.open_only(self.request,app):
                     return "done",app+" 已在前台。"
             else:
                 self.progress("正在从屏幕查找应用入口")
@@ -1449,17 +1465,30 @@ class Job:
             return "asked","还没找到「资料列表」。可以直接点这一步。｜换个办法｜我点好了，继续"
         first_plan=False
         if self.live and not self.demo:
+            self.phase="planning"
             planning_monitor=None
-            reference=research.direct(self)
-            intent=intent_plan.candidate(self) if not reference else None
+            linked=field_action.followup(self)
+            if linked is False:
+                self.phase="application"
+                return "asked","要在哪个应用里查找？请说应用名、对象和内容。"
+            if linked:
+                self.strategy=self.dialog.work.strategy
+            close=app_windows.close_name(self.request) if not linked and self.dialog.work.mode=="new" else ""
+            reference=research.direct(self) if not linked else None
+            intent=intent_plan.candidate(self) if not (reference or linked) else None
             first_plan=bool(intent and not self.dialog.work.strategy)
-            if not self.by_call and (intent or reference):
+            if not self.by_call and (intent or reference or close):
                 planning_monitor=UserInputMonitor(self.kill,on_kill=lambda:self.loop.call_soon_threadsafe(
                     self.abort,"stopped","已通过双击 Esc 停止。")).start()
                 if planning_monitor.error:
                     planning_monitor.stop()
                     return "paused","无法接收紧急停止按键，已暂停。"
             try:
+                if close:
+                    result=await app_windows.close_window(self,close)
+                    if result:
+                        return result
+                    self.phase="planning"
                 if reference:
                     if not self.web_model():
                         return "paused","联网核实需要在设置中填写 DeepSeek API Key。"
@@ -1496,6 +1525,7 @@ class Job:
         if self.local_options:
             return "asked","你想打开的是哪个应用？｜"+"｜".join(self.local_options)
         if self.web:
+            self.phase="web"
             result=await self.web.execute(self)
             if result:
                 return result
@@ -1547,6 +1577,8 @@ class Job:
                 return result
         if self.live and self.app_window and self.opened:
             self.field_action=FieldAction.bind(self)
+            if self.field_action:
+                self.field_path=field_path.FieldPath(self.field_action)
         if self.dialog.work.rejoining and self.dialog.work.field_session and not self.field_action:
             return "partial","原任务的应用窗口已经变化，保留已有内容，没有重复输入。"
         cfg = Config(provider="deepseek:deepseek-flash", decider="local", stt_language="zh",
@@ -1652,6 +1684,7 @@ class Job:
                     self.brain.feedback.append("同一对象的正文已核对。不要重复输入，仅核对同一对象下的发送按钮。")
                 else:
                     self.brain.feedback.append("上次可能已经输入。不要重复填写，先找回原编辑框焦点并检查当前标题和内容。")
+            self.phase="search_box" if self.field_action else "screen"
             result = await self.brain.run(prompt)
             import outcomes
             if self.dialog.work.pending_write and result.status not in {"stopped","killed","cancelled","error"}:
@@ -1788,6 +1821,7 @@ async def serve(args):
         if line is not phone:
             return
         if stage in {"escape","error","start","reconnecting"} and job and job.task and not job.task.done():
+            job.interrupt_source=job.interrupt_source or {"escape":"escape","start":"speech"}.get(stage,"audio")
             job.abort("stopped" if stage=="escape" else "paused",
                       "已紧急停止" if stage=="escape" else "听到说话，已暂停。" if stage=="start" else "通话中断，已暂停。")
         if stage=="start":
@@ -1841,16 +1875,20 @@ async def serve(args):
                 if msg["op"] in {"call_end","quit"} and phone and (msg["op"]=="quit" or msg.get("call")==phone.id):
                     phone.shutdown()
                     if current:
+                        current.interrupt_source=current.interrupt_source or "disconnected"
                         current.kill.trigger("call ended")
                 if current and msg["op"] in {"mic","pause","stop","quit","clear","run"}:
                     if msg["op"] not in {"pause","stop"} or current.id == msg.get("id"):
                         current.manual_pause=msg["op"] in {"mic","pause"}
+                        current.interrupt_source=current.interrupt_source or {"mic":"microphone","pause":"panel","run":"replacement",
+                            "clear":"stop","stop":"stop","quit":"disconnected"}.get(msg["op"],"other")
                         current.kill.trigger("user interruption")
                 loop.call_soon_threadsafe(queue.put_nowait, msg)
                 if msg["op"] == "quit":
                     return
         finally:
             if job:
+                job.interrupt_source=job.interrupt_source or "disconnected"
                 job.kill.trigger("panel disconnected")
             loop.call_soon_threadsafe(queue.put_nowait, {"op":"quit"})
 
@@ -2064,6 +2102,7 @@ async def serve(args):
                     # Replacing an active stream is an interruption. Only an
                     # explicit stop or a fresh session should erase context.
                     if op=="run" and not msg.get("fresh"):
+                        job.interrupt_source=job.interrupt_source or "replacement"
                         job.abort("paused","已收到补充要求。")
                     else:
                         job.abort("paused" if op=="pause" else "stopped",

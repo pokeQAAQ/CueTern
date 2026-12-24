@@ -66,6 +66,26 @@ class LocalAccounts(unittest.TestCase):
             self.assertEqual(proofread.reconcile(a, b)[1], "stream")
         self.assertEqual(proofread.reconcile("继续", "确认付款")[0], "继续")
 
+    def test_repeated_letters_require_a_complete_reading(self):
+        for verb in ("请打开", "关闭", "切到"):
+            short,full = verb+" Q。",verb+" Q Q。"
+            self.assertEqual(proofread.reconcile(short,full),(full,"review"))
+            for other in ("",short,verb+" QW",verb+" QQ音乐","关掉 Q Q"):
+                self.assertEqual(proofread.reconcile(short,other)[0],short)
+            self.assertEqual(proofread.reconcile(full,short)[0],full)
+        self.assertEqual(proofread.reconcile("关闭 Q？","关闭 QQ")[0],"关闭 Q？")
+        self.assertEqual(proofread.reconcile("关闭 Q","不要关闭 QQ"),("","conflict"))
+
+    def test_destination_is_never_swapped_for_a_similar_sound(self):
+        a="在云舟台给春日小组发一个晚安。"
+        for b in ("在云舟台给春日晓组发一个晚安。","在云舟台给春日小组二发送晚安"):
+            self.assertEqual(proofread.reconcile(a,b),("","recipient"))
+        self.assertEqual(proofread.reconcile(a,a.replace("晚安","早安"))[0],a)
+        self.assertEqual(proofread.reconcile("输入"+a,"输入"+a.replace("春日","春天"))[1],"stream")
+        self.assertEqual(proofread.normalize("在当前见面往下滑"),"在当前界面往下滑")
+        for s in ("输入当前见面往下滑","给当前见面发一个晚安","当前见面的地方"):
+            self.assertEqual(proofread.normalize(s),s)
+
     def test_long_phrase_is_bounded(self):
         phrase = proofread.Phrase()
         phrase.push(bytes(24 * 32000 + 1), 0)
@@ -138,6 +158,23 @@ class Interrupts(unittest.IsolatedAsyncioTestCase):
             await prompt.run()
             render.assert_not_called()
         call.shutdown()
+
+    async def test_short_review_and_recipient_disagreement(self):
+        for first,second,event,value in (
+            ("关闭 Q","关闭 Q Q","final","关闭 Q Q"),
+            ("给春日小组发一个晚安","给春日晓组发一个晚安","unclear","名字不同")):
+            events = []
+            call=phone.Phone(1,lambda _,stage,turn,data: events.append((stage,data)),lambda:None,fixture=True)
+            try:
+                future=concurrent.futures.Future()
+                call.finish_phrase(first,NS(take=lambda: (future,2)),"")
+                await asyncio.sleep(.005)
+                future.set_result(second)
+                await asyncio.sleep(.03)
+                self.assertEqual([e[0] for e in events],[event])
+                self.assertIn(value,events[0][1]["text"])
+            finally:
+                call.shutdown()
 
     async def test_interruption_wins_against_late_transcript(self):
         for reason in ("mute", "new", "shutdown"):

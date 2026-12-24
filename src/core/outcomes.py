@@ -35,6 +35,15 @@ REASONS = {
     "timeout": "本轮任务已超时，未能核实结果。",
     "zoom_timeout": "局部画面复核超时，未点击。",
     "no_step": "没能找到可执行的下一步。",
+    "existing_body": "当前对象下已有相同的文字，未重复发送。",
+    "duplicate_target": "搜索到多个同名对象，无法区分，未输入正文。",
+    "incomplete_list": "应用返回的控件列表不完整，无法核实唯一目标。",
+    "submit_unavailable": "原文已写入，找不到唯一可核实的发送按钮，保留了草稿。",
+    "target_header": "当前标题与指定对象不一致，未继续输入。",
+    "query_occupied": "应用内搜索框已有其他内容，未覆盖。",
+    "draft_present": "编辑框里已有草稿，已保留原文，未追加或发送。",
+    "editor_unreadable": "应用未提供可核对的编辑框，未写入正文。",
+    "label": "已看到位置，但没有读到能核对的控件名，未使用旧坐标。",
 }
 
 
@@ -43,7 +52,7 @@ def locate(reason, fallback="target"):
     text = str(reason)
     for marker, code in (
         ("回到了相同", "loop"), ("没有变化", "idle"), ("已处理", "repeat"),
-        ("悬浮窗", "covered"), ("整句", "query"), ("搜索", "search"),
+        ("缺少点击对象","label"), ("悬浮窗", "covered"), ("整句", "query"), ("搜索", "search"),
         ("编辑框已变", "field_changed"), ("输入框", "field"), ("窗口", "window"), ("不能点击", "disabled"),
         ("超时", "zoom_timeout"), ("变化", "changed"), ("改变", "changed"),
     ):
