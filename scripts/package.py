@@ -8,11 +8,11 @@ import zipfile
 
 BASE=Path(__file__).resolve().parents[1]
 MODULES={
-    "core":"worker service dialog flow",
+    "core":"worker service dialog flow pace",
     "voice":"duplex phone live_asr speech voicegate steer proofread microphone speaker",
     "vision":"locator cooperate",
-    "agent":"economy intents pilot decisions native_tasks sequence web_intent web_tasks mine_solver search_entry",
-    "integrations":"mumu launch gpu guides noca_bridge noca_host web_session web_pages mine_web",
+    "agent":"economy intents pilot decisions native_tasks sequence motion desktop_scroll web_intent web_tasks web_agent mine_solver search_entry",
+    "integrations":"mumu launch gpu guides noca_bridge noca_host web_session web_pages web_view mine_web",
 }
 
 
@@ -37,7 +37,8 @@ def payload(binaries):
     for name in ("LICENSE","NOTICE","THIRD_PARTY_NOTICES.md","SECURITY.md","README.md","README_EN.md",
                  "CONTRIBUTING.md","CHANGELOG.md","assets/cuetern.png","docs/getting-started.md",
                  "docs/architecture.md","docs/validation.md","docs/brand.md","docs/images/compact-ready.png",
-                 "docs/images/calling.png","docs/images/plan.png","docs/images/compact-call.png","docs/images/app-choice.png"):
+                 "docs/images/calling.png","docs/images/plan.png","docs/images/compact-call.png","docs/images/app-choice.png",
+                 "docs/images/compact-progress.png"):
         yield name,read(name)
     for f in sorted((BASE/"licenses").rglob("*")):
         if f.is_file() and f.suffix.lower() in {"",".txt",".md"}:

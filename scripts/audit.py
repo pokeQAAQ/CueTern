@@ -15,7 +15,7 @@ import zipfile
 
 ROOT = Path(__file__).resolve().parents[1]
 ART = {"assets/cuetern.png", *("docs/images/" + name + ".png" for name in (
-    "calling", "app-choice", "plan", "compact-ready", "compact-call"))}
+    "calling", "app-choice", "plan", "compact-ready", "compact-call", "compact-progress"))}
 EXT = {".py", ".ps1", ".cs", ".xaml", ".md", ".txt", ".json", ".toml", ".yml", ".yaml"}
 SPECIAL = {".env.example", ".gitignore", ".gitattributes", "LICENSE", "NOTICE"}
 AREAS = {"assets", "docs", "licenses", "scripts", "src", "tests", "third_party", ".github"}

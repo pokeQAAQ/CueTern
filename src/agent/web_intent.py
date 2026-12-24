@@ -6,12 +6,14 @@ new query. Only send the extracted search phrase to the search engine.
 from dataclasses import dataclass
 import re
 import unicodedata
+import motion
 
 
 @dataclass(frozen=True)
 class Step:
     kind:str
     value:str=""
+    direction:str=""
 
     def label(self):
         return {
@@ -19,6 +21,7 @@ class Step:
             "open":"打开第 "+self.value+" 条结果",
             "official":"查找并打开官网",
             "link":"打开页面链接「"+self.value+"」",
+            "activate":"找到并打开「"+self.value+"」",
             "find":"在页内定位「"+self.value+"」",
             "site":"在站内搜索「"+self.value+"」",
             "scroll":"滚动到指定位置",
@@ -27,7 +30,9 @@ class Step:
             "board":"打开单机扫雷并核对棋盘",
             "play":"开始扫雷" if self.value=="first" else "完成一局扫雷",
             "win":"游玩并核实胜利",
-            "plan":"继续处理后续要求",
+            "plan":self.value or "继续处理后续要求",
+            "app":"切换到"+self.value,
+            "desktop":"在桌面应用中继续",
         }[self.kind][:65]
 
 
@@ -49,11 +54,13 @@ _WEB=re.compile(r"^(?:(?:在|到|进入|上|用|去|打开|启动|开启|使用|
                 r"(?:里面|里|内|上|中)?\s*(?:,|、|。)?\s*(?:然后|再|并且|并|接着|之后)?\s*",re.I)
 _SEARCH=re.compile(r"^(?:(?:去|帮我|给我|先|直接|在网上|上网|网上|联网|在网页上|请)\s*)*"
                    r"(搜索一下|搜一下|搜一搜|搜索(?!框|栏|输入框)|搜下|搜(?!索)|查找一下|查一下|查一查|找一下|找到|查找|找)\s*[:：]?\s*")
-_SPLIT=re.compile(r"\s*(?:[,。;、]\s*|然后再?|接下来|接着再?|之后再?|最后再?|并且|"
+_SPLIT=re.compile(r"\s*(?:[,。;、]\s*|然后再?|接下来|接着再?|之后再?|最后(?!胜利|的|一[个条页])再?|并且|"
                   r"(?:再|并)(?=帮|给|点击|点开|打开|进入|从|选|找|查|搜|游玩|开始|玩|获取|获得|看|向|往|滑|翻|滚|告诉|总结|比较|分析|阅读|读|按|回车|在)|"
                   r"(?<=\s)(?=打开|进入|开始|点开|点击|选择|找到|玩一|在网页)|"
                   r"(?=打开第|点开第|点击第|进入第))\s*")
 _NUM={"一":"1","二":"2","两":"2","三":"3","四":"4","五":"5","六":"6","七":"7","八":"8","九":"9","十":"10"}
+_APP=re.compile(r"(?:打开|启动|切换到|切到)(记事本|计算器|画图)(?:吧|即可)?$")
+_WRITE=re.compile(r"(?:在记事本(?:里|中|上)?(?:写下|记录|写入|输入)|(?:(?:把|将)(?:这[个页]|它|网页|页面|搜索|上面|刚才|查到的|找到的|文档|报告|第一页|官网|的|结果|内容|结论|答案|数据|标题|编号|版本号?){1,6})?(?:写到|写入|记到|记在|输入到|抄到)记事本(?:里|中|上)?$)")
 _PREFIX=r"^(?:(?:麻烦|麻烦你|帮我|给我|你|请|直接|自己|现在|先|嗯|好的|我想要|我想|我要|就|你来|替我)\s*[,、]?\s*)+"
 _OPEN=r"(?:打开|点开|点击|进入|访问|选中|选|选择|找|挑)(?:一下|其中|搜索结果里|搜索结果中|结果里|结果中|里面的|其中的|其中一个)?"
 _MINE=r"(?:经典|在线|网页版|网页|单机版|单机|初级|一个|个|可以玩的|能玩的|免费的)*(?:扫雷|minesweeper)(?:小游戏|游戏|网页版|在线版|单机版|初级|网页|网站|页面|在线|的游戏)*"
@@ -118,6 +125,12 @@ def _play_step(text):
 
 def _action(part):
     s=_compact(_clean(part)).removesuffix("吧")
+    move=motion.parse(part)
+    if move:
+        if not move.term:
+            return Step("scroll",move.encode())
+        if safe_phrase(move.term):
+            return Step("activate" if move.activate else "find",move.term,move.direction)
     if re.fullmatch(_OPEN+r"(?:它的?|该(?:网站|产品)的?)?(?:官方网站|官方网页|官网|官方主页|官方文档)",s):
         return Step("official")
     m=re.fullmatch(r"(?:(?:从|在)?(?:搜索)?结果(?:里|中)?(?:的)?)?"+_OPEN+
@@ -143,12 +156,9 @@ def _action(part):
     m=re.fullmatch(r"(?:点击|点开|打开|进入)(?:页面上的?|网页上的?|名为)?[「“](.+)[」”](?:链接|页面)?",_clean(part))
     if m and safe_phrase(m[1]):
         return Step("link",m[1])
-    if re.fullmatch(r"(?:(?:向|往)?下(?:翻|滑动?|滚动?|拉)(?:一点|一页|一屏|一下)?|翻到下一页|下翻一页)",s):
-        return Step("scroll","down")
-    if re.fullmatch(r"(?:(?:向|往)?上(?:翻|滑动?|滚动?|拉)(?:一点|一页|一屏|一下)?|上翻一页)",s):
-        return Step("scroll","up")
-    if re.fullmatch(r"(?:往下|向下|往上|向上)?(?:滚动?|滑动?|翻|拉|回|跳|去)到(?:网页|页面)?(?:最)?(底|顶)(?:部|端|下方|上方)?",s):
-        return Step("scroll","end" if "底" in s else "start")
+    m=re.fullmatch(r"(?:点击|点开|点一下|进入|打开)(?:网页上|页面上|列表里|页面中|列表中)?(?:的|名为)?\s*(.{1,46}?)(?:按钮|链接)?",_clean(part))
+    if (m and safe_phrase(m[1]) and not re.search(r"^(?:任意|一个|其中|随便|第|可以|能玩|游戏|浏览器|结果|官网|应用|文件|新标签|网站|网页)|选择|比较|开始玩|玩到|直到|自己",m[1])):
+        return Step("activate",m[1])
     return None
 
 
@@ -156,7 +166,8 @@ def parse(text,*,follow="",simple=False,prior_query=""):
     if not 1<=len(text)<=300 or any(c in text for c in '\r\n\t|\\'):
         return None
     raw=unicodedata.normalize("NFKC",text).strip(" !。")
-    if (_NEGATIVE.search(raw) or _PRIVATE.search(raw) or _UNSAFE.search(raw)
+    context=re.sub(r"当前(?=页面|网页|文档|站点|网站|页的|这页)","该",raw)
+    if (_NEGATIVE.search(raw) or _PRIVATE.search(context) or _UNSAFE.search(raw)
             or re.search(r"^(?:请问|如何|怎么|教我|有没有)|(?:吗|嘛)$",raw)):
         return None
     # A quoted phrase is data, never an executable clause.
@@ -186,6 +197,13 @@ def parse(text,*,follow="",simple=False,prior_query=""):
         follow_steps=_mine_route(raw,False,follow=True)
         if follow_steps:
             return Route(follow_steps)
+    if follow in {"search","page"} and not web:
+        move=motion.parse(raw)
+        if move and (not move.term or safe_phrase(move.term)):
+            return Route((_action(raw),))
+        if re.match(r"^(?:找一下|找到|查找|找)",raw):
+            search=None
+            query=raw
     special=_mine_route(query,bool(search))
     if special:
         return Route(special,engine)
@@ -207,12 +225,40 @@ def parse(text,*,follow="",simple=False,prior_query=""):
         steps.append(Step("search",term))
     elif not follow or web:
         return None
+    # Split an explicit Windows destination *before* the model sees any page.
+    # A site cannot add an app to a route, nor receive a private typing tail.
+    native=[]
+    if search:
+        for i,part in enumerate(parts):
+            app=_APP.fullmatch(part)
+            write=_WRITE.match(part)
+            if app or write:
+                name=app[1] if app else "记事本"
+                tail=parts[i+1:] if app else parts[i:]
+                parts=parts[:i]
+                if tail and "标题" in "".join(tail) and not any("标题" in s for s in parts):
+                    parts.append("读取标题")
+                native.append(Step("app",name))
+                if tail:
+                    native.append(Step("desktop","，".join(tail)))
+                break
     for ix,part in enumerate(parts):
         if search and ix==0 and _compact(part) in ("按回车","回车","回车搜索","按下回车","提交搜索"):
             continue
         step=_action(part)
+        if (step and step.kind=="activate" and not step.direction and
+                (steps and steps[-1].kind=="search" or not steps and follow=="search")):
+            # "Enter the standard library reference" is a destination. A
+            # search engine can phrase it differently or hide it a page deep.
+            steps.append(Step("plan","，".join(parts[ix:])))
+            break
+        if steps and steps[-1].kind=="find" and re.fullmatch(r"(?:点|点击|打开|点开)(?:它|这个|一下)",_compact(part)):
+            found=steps.pop()
+            steps.append(Step("activate",found.value,found.direction))
+            continue
         if not step:
-            if not search:
+            if not search and not (follow in {"page","search"} and re.match(
+                    r"^(?:看一看|看看|浏览|阅读|读|概括|告诉我|总结|查看|比较|对比|从中|挑选|进入游戏|开始游玩|开始游戏|玩一局|玩到|自己选|找出|继续找|往下找|选一个|选个)",part)):
                 return None
             steps.append(Step("plan","，".join(parts[ix:])))
             break
@@ -222,6 +268,7 @@ def parse(text,*,follow="",simple=False,prior_query=""):
         if step.kind=="site" and steps and steps[-1].kind=="search":
             return None
         steps.append(step)
+    steps.extend(native)
     if not steps:
         return None
     if steps[0].kind=="search" and any(s.kind=="official" for s in steps):

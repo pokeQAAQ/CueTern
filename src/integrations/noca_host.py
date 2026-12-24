@@ -94,12 +94,54 @@ class Controls:
         self.pending=(token,time.monotonic()+1.25,metadata(info),request,operation)
         return dict(state="ready",token=token,method=operation[1].value)
 
+    def region(self,request,deadline):
+        hwnd=request["hwnd"]
+        point=request["x"],request["y"]
+        if (not hwnd or win32gui.GetForegroundWindow()!=hwnd or root_at(point)!=hwnd or
+                win32gui.IsIconic(hwnd) or not 0<=request["destination"]<=100):
+            return None
+        api=self.driver._automation
+        node=api.ElementFromPoint(self.driver._uia_module.tagPOINT(*point))
+        for _ in range(35):
+            if not node or time.monotonic_ns()>=deadline or self.driver.is_protected(node,deadline):
+                return None
+            identity=".".join(str(i) for i in node.GetRuntimeId())
+            if identity==request["runtime"]:
+                if node.CurrentIsOffscreen or not node.CurrentIsEnabled:
+                    return None
+                scroll=self.driver._pattern(node,Pattern.SCROLL,deadline,optional=True)
+                if (not scroll or not scroll.CurrentVerticallyScrollable or
+                        abs(scroll.CurrentVerticalScrollPercent-request["percent"])>=.15):
+                    return None
+                return scroll
+            node=api.ControlViewWalker.GetParentElement(node)
+        return None
+
+    def prepare_scroll(self,request):
+        self.pending=None
+        if not self.region(request,time.monotonic_ns()+620_000_000):
+            return dict(state="unsupported")
+        token=secrets.token_hex(16)
+        self.pending=(token,time.monotonic()+1.1,None,request,(Pattern.SCROLL,None))
+        return dict(state="ready",token=token,method="scroll")
+
     def apply(self,token):
         prepared,self.pending=self.pending,None
         if not prepared or token!=prepared[0] or time.monotonic()>=prepared[1]:
             return dict(state="expired")
         _,until,identity,request,(pattern,operation)=prepared
         deadline=time.monotonic_ns()+650_000_000
+        if pattern==Pattern.SCROLL:
+            scroll=self.region(request,deadline)
+            if (not scroll or time.monotonic()>=until or time.monotonic_ns()>=deadline or
+                    win32gui.GetForegroundWindow()!=request["hwnd"] or
+                    root_at((request["x"],request["y"]))!=request["hwnd"]):
+                return dict(state="changed")
+            # Use NOCA's UIA connection and the same one-use identity check.
+            # -1 leaves the horizontal position unchanged. The worker checks
+            # the new vertical percentage before considering the move done.
+            scroll.SetScrollPercent(-1.0,float(request["destination"]))
+            return dict(state="acted",method="scroll")
         found=self.locate(request,deadline)
         if not found or metadata(found[1])!=identity:
             return dict(state="changed")
@@ -147,6 +189,8 @@ def main():
                     break
                 if msg["op"]=="prepare":
                     send(controls.prepare(msg))
+                elif msg["op"]=="prepareScroll":
+                    send(controls.prepare_scroll(msg))
                 elif msg["op"]=="apply":
                     applying=True
                     send(controls.apply(msg["token"]))

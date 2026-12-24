@@ -17,6 +17,18 @@ try {
 
 One Windows Edge run completed the five-step documentation task in 7.11 s. The test interrupted a solo game at 49 open cells, checked for an unchanged board after 0.5 s and finished the same tab in another 3.95 s. It verified the win caption, all 71 safe cells, zero provider calls and cleanup of the temporary profile. These timings describe one machine and one network. The test injects a pause at the job boundary. It does not measure microphone pickup. Search ranking, site layouts, random boards and network conditions can change the outcome. Pass `--skip-docs` to isolate the game and resume check.
 
+## Long tasks and interruptions
+
+Run these commands in the validation app directory created by the test script. The navigation benchmark launches a real headless browser against a loopback server with generated data. The default planner is deterministic. Add `--online` only to send the artificial text to the configured DeepSeek account and incur usage. The fixture allows its own random URL prefix for the life of the test. Production URL rules stay unchanged.
+
+```powershell
+.\python\python.exe -E -s -B -X utf8 panel\bench_navigate.py --deep --seed 15
+.\python\python.exe -E -s -B -X utf8 panel\bench_navigate.py --plain --deep --inflight --seed 88
+.\python\python.exe -E -s -B -X utf8 panel\bench_navigate.py --plain --interrupt --seed 24
+```
+
+One Flash run found the requested row 109 of 150, recovered from a broken link and read the expected identifier after 24 local scrolls. It took 7.19 seconds, five model calls and 2,495 reported tokens. In another run, the harness paused immediately after posting the preview navigation, then submitted a continuation. The planner read the expected identifier on row 125 after 28 scrolls and five calls. Both the index and preview were requested exactly once. These runs used generated web pages and simulated interruptions. Real websites and model responses vary.
+
 ## Recognition
 
 The offline comparison uses 44 development and 44 test recordings from the Mandarin subset of [Google FLEURS](https://huggingface.co/datasets/google/fleurs/tree/70bb2e84b976b7e960aa89f1c648e09c59f894dd/data/cmn_hans_cn), under [CC BY 4.0](https://creativecommons.org/licenses/by/4.0/). These are read sentences, not a microphone test or a representative sample of commands. The same clips were used while developing the recognition rules. Results are descriptive.
@@ -56,8 +68,14 @@ In the validation app directory, use the commands below with the Microsoft YaHei
 .\python\python.exe -E -s -B -X utf8 panel\bench_canvas.py
 .\python\python.exe -E -s -B -X utf8 panel\bench_screen.py --announcement
 .\python\python.exe -E -s -B -X utf8 panel\bench_screen.py --long
+.\python\python.exe -E -s -B -X utf8 panel\bench_screen.py --endurance
 .\python\python.exe -E -s -B -X utf8 panel\bench_noca.py
+.\python\python.exe -E -s -B -X utf8 panel\bench_scroll.py --long
 ```
+
+The endurance run uses a scripted planner, synthetic screens, real OCR and an input sink. A 64-step run on one machine hit 64 targets with no misses and renewed the budget three times. It checks task continuity and target localization independently of model quality.
+
+The optional scrolling test opens a visible WPF fixture and needs foreground focus. It uses a blank image source, rejects model calls and sends no OS mouse or keyboard input. Only the fixture can receive semantic actions. One run found row 131 of 150 with 27 NOCA scrolls, two budget extensions and one verified button activation in 24.16 seconds. Switching windows aborts this test.
 
 ## Responsiveness
 
@@ -66,7 +84,7 @@ A real-time replay of ten local speech fixtures on a Windows 11 laptop with an i
 ## Application tests
 
 - A clean installer run verifies Python imports, the pinned models, the voice detector and UIA provider startup.
-- The WPF `--check` mode runs a 92-stage synthetic interaction script off screen. Without personal test assets, the voice steps inject matching transcript events. An optional local run also tests actual audio decoding.
+- The WPF `--check` mode runs a 97-stage synthetic interaction script off screen. It covers the active task title, progress questions, resumption and hang-up. Without personal test assets, the voice steps inject matching transcript events. An optional local run also tests actual audio decoding.
 - Synthetic desktop tests cover multi-step browser operations, changed address fields, late interrupts, exact controls, sensitive actions and screens that change while the button stays in the same place.
 - Hardware and software coverage is limited. A successful synthetic test does not establish recognition for a specific speaker, a real game session or all versions of a Windows application.
 

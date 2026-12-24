@@ -11,6 +11,7 @@ from freefall.redact import redact
 from freefall.brain.prompt import plain_note
 from economy import Meter
 from flow import Work
+from pace import enduring,caption
 
 
 LONG = re.compile(r"然后|接着|最后|依次|分别|再(?:将|把|用|去|打|找|点|按|切|填|查|选|保)|并(?:且|启动|打开|搜|将|点|输|写|保|发)|\n\s*[2二][.、）)]|\bthen\b", re.I)
@@ -86,10 +87,15 @@ class Conversation:
         self.recent = []
         self.meter = Meter()
         self.work = Work()
+        self.caption=""
 
     def submit(self, msg):
         text = msg.get("text", "").strip()[:4000]
         self.work.begin(self,msg)
+        answering=self.status=="asked" and bool(re.fullmatch(
+            r"(?:我|那|就|选|选择|点|要|第|\s)*[一二三四五六七八九十两\d]+(?:个|项|条|号)?[吧呀啊。！! ]*",text))
+        if not self.caption or (self.work.mode=="new" and not answering):
+            self.caption=caption(self.work.goal or text)
         self.after_stop=self.status=="stopped"
         self.spoken = bool(text and msg.get("spoken") is True)
         live = msg.get("live") is True
@@ -117,7 +123,9 @@ class Conversation:
             if len(self.requests)>12:
                 del self.requests[1]
             self.recent = (self.recent+[["user",clean(text, 1200)]])[-12:]
-        self.long = bool(msg.get("long", self.long)) or bool(LONG.search(text)) or len(text)>85
+        continuing=self.work.mode in {"retry","continue","handled","choice"}
+        self.long = (bool(msg.get("long",self.long)) or bool(LONG.search(text)) or len(text)>85
+                     or enduring(self.work.goal) or (continuing and self.long))
         self.meter.configure(msg.get("profile"))
         self.status = "running"
 
@@ -205,6 +213,7 @@ class Conversation:
         dialog.recent=[pair for pair in dialog.recent if not (
             pair[0]=="question" and asks_permission(pair[1]))]
         dialog.work.restore(dialog,obj)
+        dialog.caption=caption(dialog.work.goal)
         dialog.restored = True
         return dialog
 

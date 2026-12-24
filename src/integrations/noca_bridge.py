@@ -81,6 +81,31 @@ class Bridge:
             await asyncio.gather(self.warming,return_exceptions=True)
         await self.close()
 
+    async def scroll(self,job,ticket):
+        """Turn one verified foreground wheel request into one UIA scroll."""
+        if ticket.destination is None or not ticket.region.runtime:
+            return None
+        if not self.ready:
+            self.warm()
+            return None
+        x,y=ticket.region.point
+        def current():
+            return (not job.kill.stopped and not job.brain._stopping() and win32gui.IsWindow(job.panel)
+                    and win32gui.GetForegroundWindow()==ticket.window and root_at((x,y))==ticket.window
+                    and not job.inside((x,y)) and job.scroll_ticket is ticket and not ticket.posted)
+        if not current():
+            return {"state":"changed"}
+        prep=dict(op="prepareScroll",hwnd=ticket.window,x=x,y=y,runtime=ticket.region.runtime,
+                  percent=ticket.region.percent,destination=ticket.destination)
+        reply=await self.query(prep,.85)
+        if not current():
+            return {"state":"changed"}
+        if reply["state"] in ("unsupported","unavailable"):
+            return None
+        if reply["state"]!="ready" or not reply.get("token"):
+            return {"state":"changed"}
+        return await self.query(dict(op="apply",token=reply["token"]),1.2)
+
     async def dispatch(self,job,cmd):
         locator=job.locator
         if (cmd.verb!="click" or cmd.args.get("count",1)!=1 or cmd.args.get("button","left")!="left"

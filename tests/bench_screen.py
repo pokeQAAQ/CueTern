@@ -93,13 +93,14 @@ class Announcement(Simulator):
 
 class Wizard(Simulator):
     """Twenty screens with buttons in the same place but real page changes."""
+    count=20
     def make(self):
         self.latest=Image.new("RGB",(1920,1080),"#EBECF3" if self.page%2==0 else "#D9ECD8")
         draw=ImageDraw.Draw(self.latest)
         draw.rectangle((200,155,1720,855),fill="white")
-        draw.rectangle((220,170,250+self.page*69,260),fill="#2C4B9F")
+        draw.rectangle((220,170,250+round(self.page*1380/self.count),260),fill="#2C4B9F")
         self.targets=[]
-        if self.page<20:
+        if self.page<self.count:
             label="下一步 "+str(self.page+1)
             draw.rounded_rectangle((1260,645,1500,697),9,fill="#1B4588")
             draw.text((1380,670),label,font=ImageFont.truetype("msyh.ttc",24),fill="white",anchor="mm")
@@ -154,14 +155,15 @@ class Script:
             return
         if isinstance(self.sim,Wizard):
             i=self.sim.page
+            group=8 if self.sim.count>20 else 5
             if i==0:
-                yield 'note "计划｜第一组｜第二组｜第三组｜第四组"\n'
-            if i and i%5==0:
-                yield 'note "完成｜'+str(i//5)+'｜界面已更新"\n'
-            if i<20:
+                yield 'note "计划｜'+'｜'.join('第'+str(j+1)+'组' for j in range(self.sim.count//group))+'"\n'
+            if i and i%group==0:
+                yield 'note "完成｜'+str(i//group)+'｜界面已更新"\n'
+            if i<self.sim.count:
                 yield f'note "目标｜下一步 {i+1}"\nclick 710 584\n'
             else:
-                yield 'done "已完成二十步校验"\n'
+                yield 'done "已完成'+str(i)+'步校验"\n'
             return
         if self.sim.page==0:
             yield 'note "计划｜进入项目列表｜选择报告｜查看编号"\nnote "目标｜项目列表"\nclick 308 512\n'
@@ -205,6 +207,8 @@ async def simulate(online,profile,long,correction,announcement):
     sim=Announcement() if announcement else Wizard() if long else Simulator()
     dlg=w.Conversation()
     requests=["进入项目列表，打开季度报告，再进入只读预览，告诉我报告编号。组别不清楚先问我。","我要看乙组的报告。"]
+    if long:
+        requests=["检查所有 "+str(sim.count)+" 个步骤，依次点击下一步，直到全部完成。"]
     if announcement:
         requests=["关闭左上角的游戏公告，回到主界面，查看登录状态并告诉我测试区编号。不要退出游戏。"]
     if correction:
@@ -257,17 +261,24 @@ async def simulate(online,profile,long,correction,announcement):
     return dict(seconds=round(time.monotonic()-t,2),profile=profile,hits=sim.hits,misses=sim.misses,
                 events=[e["text"] for e in events if e["event"] in {"progress","end"}],
                 prompts=sum(e["event"]=="confirm" for e in events),
-                status=events[-1]["status"],usage=dlg.meter.report(),plan=dlg.plan.state())
+                status=events[-1]["status"],usage=dlg.meter.report(),plan=dlg.plan.state(),
+                renewals=sum("已核实新进度" in e.get("text","") for e in events),
+                rounds=dlg.turns,requests=i)
 
 if __name__=="__main__":
     parser=argparse.ArgumentParser()
     parser.add_argument("--online",action="store_true")
     parser.add_argument("--long",action="store_true")
+    parser.add_argument("--endurance",action="store_true",help="64 screens, one request and no manual resume")
     parser.add_argument("--announcement",action="store_true")
     parser.add_argument("--profile",choices=w.PROFILES,default="auto")
     args=parser.parse_args()
+    if args.endurance:
+        Wizard.count=64
+        args.long=True
     report=asyncio.run(run(args.online,args.profile,args.long,announcement=args.announcement))
     print(json.dumps(report,ensure_ascii=False,indent=2),file=w.OUT)
-    expected=2 if args.announcement else 20 if args.long else 3
+    expected=2 if args.announcement else Wizard.count if args.long else 3
     sys.exit(int(report["status"]!="done" or report["prompts"] or report["misses"] or len(report["hits"])!=expected
+                 or args.endurance and (not report["renewals"] or report["requests"]!=1)
                  or args.announcement and not any("KZ-8263" in s for s in report["events"])))

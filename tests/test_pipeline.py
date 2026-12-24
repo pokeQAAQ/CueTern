@@ -79,6 +79,192 @@ class Pipeline(unittest.IsolatedAsyncioTestCase):
         self.assertFalse({"confirm","dismiss"}.intersection(name for name,_ in self.records))
         return j
 
+    def scrolling_window(self,after=3):
+        async def view(req):
+            count=sum(e.kind=="scroll" for e in self.dry.posted)
+            self.fields=([dict(field(152,110,role="Button",name="查看详情",aid="show"),w=200)]
+                         if count>=after else [])
+            if req["op"]=="scrollInfo":
+                return [dict(runtime="list.1",percent=min(100,count*18),view=22,x=32,y=54,w=1100,h=600)]
+            return await self.ui(req)
+        self.enterContext(patch.object(locator.Native,"ask",side_effect=view))
+
+    async def test_scroll_multiple_screens_checks_the_actual_position(self):
+        self.scrolling_window()
+        job=await self.run_job("帮我往下滑动三屏")
+        self.assertEqual(job.dialog.status,"done",self.records[-7:])
+        self.assertEqual(sum(e.kind=="scroll" for e in self.dry.posted),3)
+        self.assertFalse(self.provider.calls)
+
+    async def test_stale_before_wheel_keeps_the_local_request_and_posts_once(self):
+        self.scrolling_window()
+        original=w.desktop_scroll.Ticket.verify
+        attempts=[]
+        async def refresh(ticket,*args):
+            attempts.append(ticket)
+            return False if len(attempts)==1 else await original(ticket,*args)
+        with patch.object(w.desktop_scroll.Ticket,"verify",refresh):
+            job=await self.run_job("往下滑一屏")
+        self.assertEqual(job.dialog.status,"done",self.records[-7:])
+        self.assertEqual(sum(e.kind=="scroll" for e in self.dry.posted),1)
+        self.assertEqual(len(attempts),2)
+        self.assertIsNot(attempts[0],attempts[1])
+        self.assertFalse(self.provider.calls)
+
+    async def test_progress_report_is_not_a_question_and_needs_no_user_reply(self):
+        self.provider.scripts=['say "我正在核对这条记录，请稍等。"\n','done "记录显示已归档。"\n']
+        job=await self.run_job("帮我查看这条记录的状态")
+        self.assertEqual(job.dialog.status,"done",self.records[-7:])
+        self.assertEqual(len(self.provider.calls),2)
+        self.assertFalse(self.dry.posted)
+
+    async def test_repeated_narration_without_actions_stays_bounded(self):
+        self.provider.scripts=['say "我正在核对这条记录。"\n']*3
+        job=await self.run_job("帮我查看这条记录的状态")
+        self.assertEqual(job.dialog.status,"partial",self.records[-7:])
+        self.assertEqual(len(self.provider.calls),3)
+        self.assertFalse(self.dry.posted)
+
+    async def test_question_keeps_earlier_receipts_not_unsent_actions(self):
+        self.provider.scripts=[
+            'note "计划｜进入列表｜核实所选报告"\nnote "完成｜1｜看到列表"\n'
+            'click 112 200\nnote "完成｜2｜尚未执行"\nsay "选择哪个报告？｜甲组｜乙组"\n',
+            'note "完成｜2｜乙组为 A2"\ndone "乙组编号是 A2。"\n']
+        job=await self.run_job("查看项目列表，然后核实所选报告")
+        self.assertEqual(job.dialog.status,"asked",self.records[-7:])
+        self.assertEqual(job.dialog.plan.done,1)
+        self.assertEqual(job.options,["甲组","乙组"])
+        job=await self.run_job("我要乙组的报告",job.dialog)
+        self.assertEqual(job.dialog.status,"done",self.records[-7:])
+        self.assertEqual(job.dialog.plan.done,2)
+        self.assertFalse(self.dry.posted)
+
+    async def test_list_above_the_start_can_be_reached_through_a_reverse_scan(self):
+        async def view(req):
+            wheels=[e for e in self.dry.posted if e.kind=="scroll"]
+            # Same-looking virtualized rows, with reliable scroll receipts.
+            pct=40+20*(len(wheels) if len(wheels)<=3 else 6-len(wheels))
+            self.fields=([dict(field(152,110,role="Button",name="查看详情",aid="show"),w=200)]
+                         if pct==20 else [])
+            if req["op"]=="scrollInfo":
+                return [dict(runtime="list.1",percent=pct,view=22,x=32,y=54,w=1100,h=600)]
+            return await self.ui(req)
+        with patch.object(locator.Native,"ask",side_effect=view), \
+                patch.object(w.FrameRing,"wait_change_after",return_value=None):
+            job=await self.run_job("点击查看详情")
+        self.assertEqual(job.dialog.status,"done",self.records[-7:])
+        self.assertEqual([e.kind for e in self.dry.posted if e.kind in ("scroll","mouse_down")],
+                         ["scroll"]*7+["mouse_down"])
+        self.assertFalse(self.provider.calls)
+
+    async def test_scroll_pattern_skips_already_inspected_rows_on_return(self):
+        positions=[40.]
+        async def view(req):
+            pct=positions[-1]
+            self.fields=([dict(field(152,110,role="Button",name="查看详情",aid="show"),w=200)]
+                         if pct<40 else [])
+            if req["op"]=="scrollInfo":
+                return [dict(runtime="list.1",percent=pct,view=22,x=32,y=54,w=1100,h=600)]
+            return await self.ui(req)
+        async def scroll(job,ticket):
+            positions.append(ticket.destination)
+            return dict(state="acted")
+        bridge=NS(scroll=scroll,dispatch=AsyncMock(return_value=None))
+        with patch.object(locator.Native,"ask",side_effect=view), \
+                patch.object(w.FrameRing,"wait_change_after",return_value=None):
+            job=await self.run_job("点击查看详情",bridge=bridge)
+        self.assertEqual(job.dialog.status,"done",self.records[-7:])
+        self.assertEqual(positions[-2],100)
+        self.assertTrue(0<positions[-1]<40)
+        self.assertEqual([e.kind for e in self.dry.posted if e.kind in ("scroll","mouse_down")],["mouse_down"])
+        self.assertFalse(self.provider.calls)
+
+    async def test_changing_view_while_waiting_does_not_trip_idle_guard(self):
+        self.provider.scripts=['wait 40\n']*4+['done "预览已显示。"\n']
+        with patch.object(w.FrameRing,"wait_change_after",return_value=NS(changed=True)):
+            job=await self.run_job("观察预览加载状态")
+        self.assertEqual(job.dialog.status,"done",self.records[-7:])
+        self.assertEqual(len(self.provider.calls),5)
+        self.assertFalse(self.dry.posted)
+
+    async def test_waiting_on_an_unchanged_view_stays_bounded(self):
+        self.provider.scripts=['wait 40\n']*4
+        with patch.object(w.FrameRing,"wait_change_after",return_value=None):
+            job=await self.run_job("观察预览加载状态")
+        self.assertEqual(job.dialog.status,"partial",self.records[-7:])
+        self.assertEqual(len(self.provider.calls),4)
+        self.assertFalse(self.dry.posted)
+
+    async def test_same_frame_claim_after_a_click_needs_fresh_evidence(self):
+        self.fields=[dict(field(150,110,role="Button",name="查看详情",aid="details"),w=200)]
+        self.provider.scripts=['note "计划｜查找项目｜核实交付编号"\nnote "完成｜1｜在项目列表"\n'
+                               'note "目标｜查看详情"\nclick 204 184\nnote "完成｜2｜已看到编号"\n',
+                               'done "全部完成。"\n',
+                               'note "完成｜2｜编号显示为 A2"\ndone "编号是 A2。"\n']
+        with patch.object(w.FrameRing,"wait_change_after",return_value=None):
+            job=await self.run_job("先查项目资料，然后核实交付编号")
+        self.assertEqual(job.dialog.status,"done",self.records[-7:])
+        self.assertIn("A2",job.dialog.reply)
+        self.assertEqual(job.dialog.plan.done,2)
+        self.assertEqual(sum(e.kind=="mouse_down" for e in self.dry.posted),1)
+
+    async def test_repeated_done_does_not_complete_an_unchecked_goal(self):
+        self.provider.scripts=['note "计划｜进入项目页｜核实交付编号"\nnote "完成｜1｜已在项目页"\ndone "已完成。"\n',
+                               'note "完成｜2"\ndone "已经完成。"\n','done "都做好了。"\n']
+        job=await self.run_job("先查项目资料，然后核实交付编号")
+        self.assertEqual(job.dialog.status,"partial",self.records[-7:])
+        self.assertEqual(job.dialog.plan.done,1)
+        self.assertIn("核实交付编号",job.dialog.reply)
+        self.assertEqual(len(self.provider.calls),3)
+        self.assertFalse(self.dry.posted)
+
+    async def test_actual_choice_is_not_suppressed_by_pending_plan(self):
+        self.provider.scripts=['note "计划｜查找报告｜核实编号"\ndone "无法确定，选择哪个报告？｜甲组｜乙组"\n']
+        job=await self.run_job("查看项目列表，然后核实所选报告")
+        self.assertEqual(job.dialog.status,"asked",self.records[-7:])
+        self.assertEqual(job.dialog.plan.done,0)
+        self.assertEqual(job.options,["甲组","乙组"])
+        self.assertFalse(self.dry.posted)
+
+    async def test_repeated_done_recovers_to_a_real_next_step(self):
+        self.fields=[dict(field(150,110,role="Button",name="查看详情",aid="details"),w=200)]
+        self.provider.scripts=['note "计划｜查找项目｜点击查看详情"\nnote "完成｜1｜在项目列表"\ndone "已查找。"\n',
+                               'done "已完成。"\n','note "目标｜查看详情"\nclick 204 184\n',
+                               'note "完成｜2｜已进入详情页"\ndone "已进入详情页。"\n']
+        job=await self.run_job("先查项目资料，然后点击查看详情")
+        self.assertEqual(job.dialog.status,"done",self.records[-7:])
+        self.assertEqual(job.dialog.plan.done,2)
+        self.assertEqual(len(self.provider.calls),4)
+        self.assertEqual(sum(e.kind=="mouse_down" for e in self.dry.posted),1)
+
+    async def test_find_below_fold_automatically_without_a_scroll_instruction(self):
+        self.scrolling_window()
+        job=await self.run_job("点击查看详情")
+        self.assertEqual(job.dialog.status,"done",self.records[-7:])
+        self.assertEqual([e.kind for e in self.dry.posted if e.kind in ("scroll","mouse_down")],
+                         ["scroll"]*3+["mouse_down"])
+        self.assertFalse(self.provider.calls)
+
+    async def test_scroll_until_found_does_not_imply_click(self):
+        self.scrolling_window(2)
+        job=await self.run_job("往下滑直到看到查看详情")
+        self.assertEqual(job.dialog.status,"done",self.records[-7:])
+        self.assertEqual([e.kind for e in self.dry.posted if e.kind in ("scroll","mouse_down")],["scroll"]*2)
+        self.assertFalse(self.provider.calls)
+
+    async def test_ai_seek_uses_no_model_calls_between_scans_and_no_stale_click(self):
+        self.scrolling_window(2)
+        self.provider.scripts=['note "计划｜进入列表｜查看详情"\nnote "完成｜1｜已在列表"\n'
+                               'seek "查看详情"\nclick 851 390\n',
+                               'note "目标｜查看详情"\nclick 210 186\n',
+                               'note "完成｜2｜详情页已显示"\ndone "已查看。"\n']
+        job=await self.run_job("帮我查看这条记录的具体内容")
+        self.assertEqual(job.dialog.status,"done",self.records[-7:])
+        self.assertEqual(job.dialog.plan.done,2)
+        self.assertEqual([e.kind for e in self.dry.posted if e.kind in ("scroll","mouse_down")],
+                         ["scroll","scroll","mouse_down"])
+        self.assertEqual(len(self.provider.calls),3)
+
     async def test_native_reads_gpu_without_model_or_screenshot(self):
         with patch.object(w.gpu,"snapshot",return_value=dict(card="Test GPU",temp=51,load=16,free=5,total=8)), \
                 patch.object(w,"make_backend",side_effect=AssertionError("screen capture")):

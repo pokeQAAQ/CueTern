@@ -18,6 +18,7 @@ from urllib.parse import urlsplit
 import win32gui
 import win32process
 import launch
+from intents import BROWSERS
 
 
 class WebError(Exception):
@@ -203,7 +204,7 @@ class Browser:
         if self.pipe:
             await self.close()
         for name in names:
-            if name not in ("Edge","Chrome") or name not in launch.TARGETS:
+            if name not in ("Edge","Chrome") or name not in BROWSERS or name not in launch.TARGETS:
                 continue
             binary=launch.TARGETS[name][0]
             if not binary.is_file():

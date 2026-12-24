@@ -1,5 +1,13 @@
 # Changelog
 
+## 0.3.0 · Live task titles and longer runs
+
+- Show a locally generated task title, current action, step and elapsed time in the compact overlay. Resume an active task after a spoken progress check while respecting explicit pauses, stops and hang-ups.
+- Extend the planning window on verified progress. Recheck unfinished plans, distinguish progress reports from questions and keep completed steps through brief interruptions.
+- Locate off-screen controls in Windows and scroll supported regions directly with NOCA. Check the window, control and position again after movement.
+- Navigate from compact public page observations, match named targets in nested and virtualized lists, recover from failed links and check answers against visible evidence. Keep pending navigation in memory to avoid duplicate clicks.
+- Add a controlled transition from web results to a requested Windows app, tests for long tasks and an isolated Edge benchmark with optional model use.
+
 ## 0.2.0 · Continuous web tasks
 
 - Separate search terms from follow-up commands, verify ordinary results and open the requested item. Follow links, search a site, find text, scroll and read titles in a dedicated Edge or Chrome window.

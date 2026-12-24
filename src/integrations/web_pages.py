@@ -21,49 +21,11 @@ _SUMMARY=r"""(() => {
      if(links.length===10) break;
    }
  }
- const blocked=/人机验证|验证你是人类|确认你不是机器人|人机身份验证|验证您是真人|正在验证您|just a moment|verify you are human|captcha|unusual traffic|访问受限|ERR_[A-Z_]{4,}|页面不存在|页面未找到|404 not found/i;
+ const blocked=/人机验证|验证你是人类|确认你不是机器人|人机身份验证|验证您是真人|正在验证您|just a moment|verify you are human|captcha|unusual traffic|访问受限/i;
+ const missing=/ERR_[A-Z_]{4,}|页面不存在|页面未找到|404 not found|page not found/i;
  return {url:location.href.slice(0,2049), title:document.title.trim().slice(0,140),
-  visible:text.length, blocked:blocked.test(document.title+' '+text.slice(0,130)),links};
+  visible:text.length, blocked:blocked.test(document.title+' '+text.slice(0,130)),missing:missing.test(document.title+' '+text.slice(0,130)),links};
 })()"""
-_FIND=r"""function(term) {
- if(document.visibilityState!=='visible' || !document.body) return false;
- const sel=window.getSelection();
- if(!sel) return false;
- const needle=term.toLowerCase();
- const roots=[document.querySelector('#search-results'),document.querySelector('main,[role=main],article'),document.body];
- for(const root of new Set(roots)){
-   if(!root) continue;
-   const walker=document.createTreeWalker(root,NodeFilter.SHOW_TEXT);
-   for(let n=walker.nextNode(),i=0;n && i<45000;n=walker.nextNode(),i++){
-     const parent=n.parentElement, ix=n.data.toLowerCase().indexOf(needle);
-     if(ix<0 || !parent || parent.closest('script,style,noscript,form,select,input,textarea,[contenteditable=true],[aria-hidden=true]') ||
-        !parent.getClientRects().length || getComputedStyle(parent).visibility!=='visible') continue;
-     const region=new Range();
-     region.setStart(n,ix); region.setEnd(n,ix+term.length);
-     if(region.toString().toLowerCase()!==needle || !region.getClientRects().length) continue;
-     parent.scrollIntoView({block:'center',inline:'nearest',behavior:'instant'});
-     const r=region.getBoundingClientRect();
-     if(r.top<0 || r.bottom>innerHeight) window.scrollBy({top:r.top-innerHeight*.45,behavior:'instant'});
-     const end=region.getBoundingClientRect();
-     if(end.width<=0 || end.height<=0 || end.top>=innerHeight || end.bottom<=0) continue;
-     sel.removeAllRanges();
-     sel.addRange(region);
-     return sel.toString().toLowerCase()===needle;
-   }
- }
- return false;
-}"""
-_SCROLL=r"""function(direction) {
- if(document.visibilityState!=='visible') return null;
- const root=document.scrollingElement;
- if(!root) return null;
- const max=Math.max(0,root.scrollHeight-root.clientHeight), y=root.scrollTop;
- const step=Math.max(1,Math.floor(innerHeight*.8));
- const targets={start:0,end:max,up:Math.max(0,y-step),down:Math.min(max,y+step)};
- if(!Object.hasOwn(targets,direction)) return null;
- root.scrollTo({top:targets[direction],behavior:'instant'});
- return [y,root.scrollTop,max];
-}"""
 _LINK=r"""function(label) {
  if(document.visibilityState!=='visible') return [];
  const words=s=>s.replace(/\s+/g,'').toLowerCase();
@@ -137,6 +99,8 @@ async def ready(browser,check,*,query="",seconds=9):
             state=None
         if state and state["blocked"]:
             raise WebError("网站暂时需要验证，没有继续操作这个页面。")
+        if state and state.get("missing"):
+            raise WebError("这个链接没有返回可用的网页。")
         if state and public_url(state["url"]) and state["title"] and state["visible"]>=3:
             page=Page(state["url"],clean(state["title"]),tuple((clean(t),u) for t,u in state["links"]))
             if page==previous and (not query or matches(page,query)):
@@ -262,7 +226,8 @@ async def follow(browser,check,page,query,step):
     return result
 
 
-async def on_page(browser,check,page,step):
+async def on_page(browser,check,page,step,progress=None):
+    import web_view
     check()
     if step.kind=="title":
         return "页面标题是「"+page.title+"」。"
@@ -272,22 +237,9 @@ async def on_page(browser,check,page,step):
             raise Unavailable("未读到足够的搜索结果。")
         return "　".join(f"{i}. {s[:38]}" for i,s in enumerate(titles,1))
     if step.kind=="find":
-        for delay in (0,.18,.4,.65,.9):
-            if delay:
-                await asyncio.sleep(delay)
-            check()
-            if await browser.read(_FIND,argument=step.value):
-                return "已在页面中定位「"+step.value+"」。"
-        raise Unavailable("没有在可见正文中找到「"+step.value+"」。")
+        if await web_view.seek(browser,check,page.url,step.value,direction=step.direction,progress=progress):
+            return "已在页面中定位「"+step.value+"」。"
+        raise Unavailable("已经滚动查找，仍未匹配「"+step.value+"」。")
     if step.kind=="scroll":
-        data=await browser.read(_SCROLL,argument=step.value)
-        if data:
-            old,new,limit=data
-            if step.value in {"up","start"} and new<=1:
-                return "已到页首。"
-            if step.value in {"down","end"} and new>=limit-1:
-                return "已到页尾。"
-            if (step.value=="up" and new<old) or (step.value=="down" and new>old):
-                return "已向"+("上" if new<old else "下")+"翻一屏。"
-        raise Unavailable("页面没有按预期滚动。")
+        return await web_view.scroll(browser,check,page.url,step.value,progress=progress)
     raise Unavailable("下一步需要观察当前页面。")

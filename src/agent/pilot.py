@@ -15,6 +15,8 @@ from freefall.commands import quote
 from locator import Changed, RISKY, variants, native_candidates, native_match, field_intent, field_match, root_at
 import launch
 from decisions import title_close
+import desktop_scroll
+import motion
 
 
 @dataclass(frozen=True)
@@ -22,6 +24,7 @@ class Intent:
     kind:str
     value:str
     side:str=""
+    scroll:motion.Motion|None=None
 
 
 _KEYS={
@@ -48,6 +51,13 @@ _DISMISS=re.compile(r"^(?:(?:点一下|点击|点|按下|关闭|关掉)?(?:"+_PA
 def parse(text,browser=False):
     raw=unicodedata.normalize("NFKC",text).strip(" \t。！!，,")
     if len(raw)>140 or _PRIVATE.search(raw) or any(c in raw for c in '\t\n\r|"\\｜'):
+        return None
+    move=motion.parse(raw)
+    if move:
+        if not move.term:
+            return Intent("scroll",move.direction,scroll=move)
+        if desktop_scroll.eligible(move.term):
+            return Intent("click" if move.activate else "locate",move.term,scroll=move)
         return None
     clean=re.sub(r"^((?:嗯|好的|请|你|帮我|给我|麻烦|先|直接|现在|我想|我要)[,， ]*)*","",raw)
     clean=re.sub(r"\s+","",clean)
@@ -162,6 +172,7 @@ class LocalPilot:
         self.step=0
         self.field=None
         self.relocations=0
+        self.scan=None
 
     def delivered(self):
         self.accepted=True
@@ -200,6 +211,7 @@ class LocalPilot:
         self.accepted=False
         self.step=0
         self.hit=self.field=None
+        self.scan=None
         self.job.progress("第 "+str(self.seq.index+1)+" 步 · "+self.seq.current.text[:36],True)
         return None
 
@@ -275,11 +287,13 @@ class LocalPilot:
                     ("上" in intent.side)==(h.y<(top+bottom)/2))
         hits=[h for h in hits if within(h)]
         selected=self.flow.selected.get("control")
-        if not hits and intent.kind=="click" and self.check():
+        if not hits and intent.kind in ("click","locate") and self.check():
             try:
                 hits=[h for h in await self.job.locator.text_candidates(self.hwnd,label,frame) if within(h)]
             except Changed as exc:
                 self.abort("paused",str(exc))
+        if hits and intent.kind=="locate":
+            return self.finish_step("已找到「"+label+"」。")
         if selected:
             hits=[h for h in hits if point_key(self.hwnd,h)==selected]
             if len(hits)!=1:
@@ -297,6 +311,15 @@ class LocalPilot:
                 self.abort("asked","窗口里有"+str(len(hits))+"个「"+label+"」，用哪一个？｜"+"｜".join(names))
             self.abort("asked","窗口里有多个「"+label+"」，请说明位置或旁边的文字。")
         if not hits:
+            if (not selected and self.check() and not intent.side and desktop_scroll.eligible(label)
+                    and not self.accepted and not self.flow.recovery.already_handled(label,None)):
+                if not self.scan:
+                    self.scan=desktop_scroll.Scan(self.job,self.hwnd,intent.scroll,label=label)
+                batch=await self.scan.next(frame)
+                if batch:
+                    return batch
+                if intent.scroll and self.scan.delivery_count:
+                    self.abort("partial",self.scan.status+"尚未找到「"+label+"」。")
             self.disabled=True
             return None
         self.hit=hit=hits[0]
@@ -332,6 +355,14 @@ class LocalPilot:
         self.job.progress("已找到「"+label+"」",True)
         return "note "+quote("目标｜"+label)+"\n"+intent.kind+" "+str(x)+" "+str(y)+"\n"
 
+    def finish_step(self,message):
+        if not self.seq:
+            return "done "+quote(message)+"\n"
+        self.seq.advance(self.job)
+        if not self.seq.current:
+            return "done "+quote(self.seq.message())+"\n"
+        return "wait 100\n"
+
     async def batch(self,frame):
         if self.disabled or not frame:
             return None
@@ -344,7 +375,16 @@ class LocalPilot:
         if self.issued and not self.accepted:
             self.abort("paused","这一步没有通过核对，未重复操作。")
         intent=self.intent
-        if intent.kind in ("click","double"):
+        if intent.kind=="scroll":
+            if not self.scan:
+                self.scan=desktop_scroll.Scan(self.job,self.hwnd,intent.scroll)
+            batch=await self.scan.next(frame)
+            if batch:
+                return batch
+            if self.scan.success:
+                return self.finish_step(self.scan.status)
+            self.abort("partial",self.scan.status)
+        if intent.kind in ("click","double","locate"):
             if not self.issued:
                 return await self.button(frame)
             if self.semantic_method in ("focus","select"):

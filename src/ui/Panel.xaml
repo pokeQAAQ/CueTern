@@ -291,8 +291,8 @@
           <StackPanel><TextBlock Text="精细" FontWeight="DemiBold"/><TextBlock Text="1600 px · 适合小字、密集表格和模拟器" Foreground="#535C6B" FontSize="11.5"/></StackPanel>
          </Button>
          <TextBlock Foreground="#5D6677" TextWrapping="Wrap" FontSize="12" LineHeight="20" Text="按服务商返回的数据统计用量。精度越高，发送的图像越大。"/>
-         <CheckBox x:Name="LongMode" Margin="0,10,0,0" ToolTip="多步指令自动开启。实操最多 40 轮或 10 分钟。">
-          <TextBlock Text="延长当前任务时限（多步自动开启）" FontSize="12" Foreground="#292E39"/>
+         <CheckBox x:Name="LongMode" Margin="0,10,0,0" ToolTip="多步指令会自动拆分。只要核实到新进展，任务就会自动延续。">
+          <TextBlock Text="分步规划（复杂任务自动开启）" FontSize="12" Foreground="#292E39"/>
          </CheckBox>
          <Border Height="1" Background="#D2D8E1" Margin="0,14"/>
          <TextBlock Text="语音通话" FontWeight="DemiBold" Foreground="#006BDE" Margin="0,0,0,9"/>
@@ -357,11 +357,25 @@
        <Path Stroke="#0074E7" StrokeThickness="1.7" StrokeStartLineCap="Round" StrokeEndLineCap="Round" StrokeLineJoin="Round" Data="M1 8 L8 1 L15 8 M8 1 V16"/>
       </Button>
       <TextBlock DockPanel.Dock="Right" x:Name="MiniMode" FontSize="11" Foreground="#606878" VerticalAlignment="Center" Margin="2,0,11,0" Text="实操" ToolTip="点左侧标志可切换预演或实操，按住此处可拖动"/>
-      <Grid Margin="6,0,6,0" VerticalAlignment="Center" Height="34">
+      <Grid Margin="6,0,6,0" VerticalAlignment="Center" Height="38">
        <TextBox x:Name="MiniInput" AutomationProperties.Name="输入指令" Text="{Binding ElementName=Input,Path=Text,Mode=TwoWay,UpdateSourceTrigger=PropertyChanged}" MaxLength="4000" Padding="0" FontSize="13" Foreground="#11151B" Background="Transparent" BorderThickness="0" CaretBrush="#006DEA" SelectionBrush="#77BFFF" VerticalContentAlignment="Center" VerticalScrollBarVisibility="Hidden" HorizontalScrollBarVisibility="Hidden">
         <TextBox.Template><ControlTemplate TargetType="TextBox"><Border Background="Transparent"><ScrollViewer x:Name="PART_ContentHost" VerticalAlignment="Center" HorizontalScrollBarVisibility="Hidden" VerticalScrollBarVisibility="Hidden"/></Border></ControlTemplate></TextBox.Template>
        </TextBox>
        <TextBlock x:Name="MiniLabel" IsHitTestVisible="False" Text="输入指令" FontSize="13" TextTrimming="CharacterEllipsis" VerticalAlignment="Center" Foreground="#646977"/>
+       <Grid x:Name="MiniActivity" Visibility="Collapsed" IsHitTestVisible="False" VerticalAlignment="Center">
+        <Grid.RowDefinitions><RowDefinition Height="19"/><RowDefinition Height="17"/></Grid.RowDefinitions>
+        <DockPanel>
+         <TextBlock x:Name="MiniTaskClock" DockPanel.Dock="Right" FontFamily="Segoe UI" FontSize="11" Foreground="#59677A"
+                    VerticalAlignment="Center" Margin="6,0,0,0" Typography.NumeralAlignment="Tabular" Text="00:00"/>
+         <TextBlock x:Name="MiniTaskTitle" FontSize="13" FontWeight="DemiBold" Foreground="#151A22"
+                    VerticalAlignment="Center" TextTrimming="CharacterEllipsis" Text="正在处理"/>
+        </DockPanel>
+        <DockPanel Grid.Row="1">
+         <Ellipse Width="5" Height="5" Fill="#007AFF" Margin="1,1,5,0" VerticalAlignment="Center"/>
+         <TextBlock x:Name="MiniTaskStep" FontSize="11.5" Foreground="#225985" TextTrimming="CharacterEllipsis"
+                    VerticalAlignment="Center" Text="正在准备任务"/>
+        </DockPanel>
+       </Grid>
       </Grid>
      </DockPanel>
     </Grid>

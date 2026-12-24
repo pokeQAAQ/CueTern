@@ -10,8 +10,11 @@ from urllib.parse import urlsplit,parse_qs
 
 import win32gui
 from freefall.act.interrupt import UserInputMonitor
+from freefall.redact import redact
 
 import mine_web
+import launch
+import web_agent
 import web_intent
 import web_pages
 from web_session import Browser,WebError,PageChanged
@@ -34,6 +37,10 @@ class Cursor:
     # Only in memory. A navigation can complete after speech cancelled its
     # waiter. Observe that destination before deciding whether to advance.
     inflight:str=""
+    trail:web_agent.Trail|None=None
+    app_ticket:object=None
+    app_window:int=0
+    previous_result:str=""
 
     @property
     def pending(self):
@@ -66,7 +73,8 @@ class WebTasks:
             # a public search with no forms can safely start with a fresh view.
             if not c and flow.goal and not job.dialog.after_stop:
                 route=web_intent.parse(flow.goal)
-                if route and all(s.kind!="plan" for s in route.steps):
+                if route and (all(s.kind not in {"plan","app","desktop"} for s in route.steps) or
+                              (route.steps[0].kind=="search" and all(s.kind in {"search","plan","open","official","find","scroll","title"} for s in route.steps))):
                     return Cursor(flow,route)
             return None
         if flow.mode!="new" or flow.revise_window:
@@ -80,6 +88,18 @@ class WebTasks:
         if not route:
             self.cursor=None
             return None
+        if (c and route.steps[0].kind=="activate" and (flow.action or
+                (flow.sequence and flow.sequence.steps[0].action))):
+            self.cursor=None
+            return None
+        # Don't scroll an old private tab when the user is now looking at a
+        # different app. Explicit result selections still name this session.
+        if c and route.steps[0].kind in {"activate","find","scroll","plan","link"} and not getattr(browser,"headless",False):
+            hwnd=browser.window()
+            foreground=win32gui.GetForegroundWindow()
+            if not hwnd or foreground not in (hwnd,job.panel):
+                self.cursor=None
+                return None
         if c and (route.steps[0].kind not in {"search","board"} or
                   route.steps[0].kind=="board" and c.kind in {"board","search"}):
             return Cursor(flow,route,query=c.query,kind=c.kind,target=c.target,
@@ -118,10 +138,12 @@ class WebTasks:
                 if hwnd:
                     job.focus_target(hwnd)
             else:
-                if not c.inflight and c.document and c.document!=(await self.browser.frame()).get("loaderId"):
+                if (not c.inflight and not (c.trail and c.trail.pending)
+                        and c.document and c.document!=(await self.browser.frame()).get("loaderId")):
                     self.cursor=None
                     return "partial","页面已经切换，之前的位置不再适用。"
-                await self.browser.call("Page.bringToFront")
+                if not c.app_window:
+                    await self.browser.call("Page.bringToFront")
             check()
             self.cursor=c
             c.stamp=time.monotonic()
@@ -157,12 +179,39 @@ class WebTasks:
                 job.web_window=hwnd
                 job.web_tail=tail
                 job.opened=browser.name
-                self.cursor=None
+                # The visual path inherits the receipts and the bound window.
+                # Never let it replay the browser launch or prior search.
                 return None
             if tick in (0,12):
                 job.focus_target(hwnd)
             await asyncio.sleep(.05)
         return "partial",c.receipt+" 未能切回对应网页。"
+
+    async def _explore(self,job,c,check,step):
+        navigator=web_agent.Navigator(job,self.browser,c,check,step)
+        result=await navigator.run()
+        if result is None:
+            # A canvas with no usable elements still benefits from vision.
+            tail="，".join(s.value if s.kind=="plan" else s.label() for s in c.route.steps[c.index:])
+            return await self._handoff(job,c,check,tail)
+        return result
+
+    async def _app(self,job,c,check,name):
+        """Only the original user's destination, never a site or model suggestion."""
+        if name not in launch.EARLY:
+            raise WebError("目标应用不在可核实的范围内。")
+        check()
+        if not c.app_ticket:
+            c.previous_result=redact(c.receipt)[:300]
+            c.app_ticket=await asyncio.to_thread(launch.begin,name,cancelled=lambda:job.kill.stopped)
+        check()
+        if not c.app_ticket:
+            raise WebError("暂时没有找到"+name+"。")
+        c.app_window=await launch.verify(c.app_ticket,job,job.focus_target)
+        check()
+        if not c.app_window:
+            raise WebError(name+" 还没有可用窗口。")
+        return "已切换到"+name+"。"
 
     async def _adopt(self,c,step,check):
         """Resume a just-issued navigation without replaying the previous action."""
@@ -200,7 +249,27 @@ class WebTasks:
             job.progress(step.label())
             navigation=browser.navigation
             try:
-                if c.inflight:
+                if step.kind=="app":
+                    try:
+                        receipt=await self._app(job,c,check,step.value)
+                    except OSError:
+                        return "partial","已保留网页结果，无法启动"+step.value+"。"
+                elif step.kind=="desktop":
+                    name=c.app_ticket.name
+                    if c.app_window not in await asyncio.to_thread(launch.windows,name):
+                        return "partial","原来的"+name+"窗口已经关闭。"
+                    check()
+                    job.web_window=c.app_window
+                    job.web_tail=step.value
+                    job.web_result=c.previous_result
+                    job.opened=name
+                    return None
+                elif step.kind in ("plan","activate") or c.trail:
+                    result=await self._explore(job,c,check,step)
+                    if not result or result[0]!="done":
+                        return result
+                    receipt=result[1]
+                elif c.inflight:
                     receipt=await self._adopt(c,step,check)
                     c.inflight=""
                 elif step.kind=="search":
@@ -249,26 +318,27 @@ class WebTasks:
                         raise web_pages.Unavailable("需要查看当前网页。")
                     c.page,outcome=await web_pages.site_search(browser,check,c.page,step.value)
                     receipt=("站内没有找到" if outcome=="empty" else "已看到站内搜索结果")+f"「{step.value}」。"
-                elif step.kind=="plan":
-                    return await self._handoff(job,c,check,step.value)
                 else:
                     if not c.page:
                         raise web_pages.Unavailable("需要查看当前页面。")
-                    receipt=await web_pages.on_page(browser,check,c.page,step)
+                    receipt=await web_pages.on_page(browser,check,c.page,step,job.progress)
             except asyncio.CancelledError:
-                if browser.navigation!=navigation and step.kind in {"search","open","official","link","site","board"}:
+                if not c.trail and browser.navigation!=navigation and step.kind in {"search","open","official","link","site","board"}:
                     c.inflight=browser.destination
                 raise
             except web_pages.Unavailable:
-                tail="，".join(s.value if s.kind=="plan" else s.label() for s in steps[c.index:])
-                return await self._handoff(job,c,check,tail)
+                result=await self._explore(job,c,check,step)
+                if not result or result[0]!="done":
+                    return result
+                receipt=result[1]
             check()
             c.index+=1
+            c.trail=None
             c.document=browser.document
             c.stamp=time.monotonic()
             c.receipt=receipt
             completed(job,c.index,receipt)
             if c.pending:
                 job.progress(receipt,True)
-        job.sayback=c.receipt if step.kind in {"play","win","board","find","scroll","search","open","official"} else ""
+        job.sayback=c.receipt[:120] if step.kind in {"play","win","board","find","scroll","search","open","official","activate","plan"} else ""
         return "done",c.receipt

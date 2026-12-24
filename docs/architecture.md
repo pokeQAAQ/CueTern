@@ -47,6 +47,10 @@ The search reader checks the actual Bing query and organic result entries. A sel
 
 Each job keeps a volatile cursor with the current step, browser target and document. An interruption during navigation leaves the destination pending for observation. A fresh page identifier invalidates an earlier target. Progress survives in the encrypted task record, while the cursor expires after five minutes or when the worker exits.
 
+For open-ended public navigation, the model receives a small selection of numbered controls, visible excerpts, site names and recent observations. A strict JSON parser accepts one action. Each link or button is matched to a fresh visible element before use. The model cannot supply a URL or a script. Search refinements use the original user query and fixed category terms. The navigator can search virtual lists, try another entry after a failed link and check answer identifiers against quotations. A dedicated game adapter is required to verify a win. A short-lived in-memory trail stores navigation attempts and observations. The local title generator never consumes this page data.
+
+A Windows destination such as Notepad comes from a complete clause in the original request. A supported app handoff verifies the destination window and passes earlier results as untrusted data. The visual planner starts with the outstanding user instruction. Each posted input batch checks the bound foreground window.
+
 The solo grid adapter supports Nifkit's Chinese beginner page. It reads visible accessibility labels, checks each row and column and uses a fresh unobstructed cell center for the next reveal. The local solver combines number constraints, subset differences and bounded counting. If a guess is needed, it favors the lowest estimated risk. Success requires 71 safe cells and a visible completion message. A win request allows five attempts with a 115-second soft limit. A request for one game ends after one round.
 
 The deterministic desktop sequence parser accepts only a complete sequence of supported actions from the user. It does not evaluate shell commands. Each step advances from an execution receipt. In a model-planned search, the worker can finish a missing Return after a successful text injection. It checks the original instruction, foreground window, focused non-secret field, Windows control identity and the exact text. An eight-second receipt expires on a conflicting action. The native helper returns only a comparison result. Moved controls are located again before a new click.
@@ -58,6 +62,10 @@ The model sees a compact textual goal, recent evidence and screenshots when need
 The feature is an aid to the user. It can misidentify a target, misunderstand a command or act on an untrusted page. See [the safety notes](../SECURITY.md).
 
 ## Automatic recovery
+
+When a target is outside the viewport, a local search can use the scrollable ancestor under a point. Accessible areas expose a position and viewport size. The worker verifies the window and region, and the isolated NOCA host rechecks the runtime identifier and initial position before applying a scroll. A guarded wheel path covers supported windows without this pattern. A changed viewport discards old coordinates. A later click requires a fresh control or image match.
+
+The planning window grows only when recent observations show new progress. The desktop path compares downsampled frames after actions and tracks distinct control and scroll receipts. The browser path tracks distinct page states reached after navigation. Waiting, model claims and short back-and-forth loops do not earn extensions. A request for progress during a call can resume the interrupted task after the spoken reply. Stop, hang-up and an explicit pause cancel that intent.
 
 The desktop adapter resolves upstream action assessments in order, with no human callback. A user-requested dismissal must match the foreground target. Window chrome receives a separate check. Refused actions invalidate the rest of the current batch. A new turn can handle independent steps. Partial outcomes leave the checklist unfinished.
 

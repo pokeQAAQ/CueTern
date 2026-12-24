@@ -44,12 +44,15 @@ sealed partial class PanelApp {
     long tokens, inTok, outTok;
     bool replay, details, settings, stopRequested;
     bool assisting, watching;
-    string compactLine="";
+    string taskCaption="", taskStage="", stepCount="";
+    readonly Stopwatch stageAge=new Stopwatch();
     bool receipt;
     readonly List<string> activeChoices=new List<string>();
     readonly Stopwatch resultAge=new Stopwatch();
     int voiceSeq=100000, checkId, callId, callTurn, ignoredTurn;
     bool inCall, connected, muted, speaking, reading, readInTest, audioTest, interruptedWork, resumeMuted;
+    bool resumeAfterBrief;
+    bool unfinished;
     int partialCount;
     Dict deferred;
     readonly Stopwatch callClock=new Stopwatch();
@@ -71,15 +74,38 @@ sealed partial class PanelApp {
         Get<System.Windows.Shapes.Ellipse>("Dot").Fill=Color(color);
         MiniStatus();
     }
-    void Progress(string text){
-        Label("Progress").Text=text; Label("Progress").ToolTip=text;
-        if(active)MiniStatus();
+    void Progress(string text,bool step=false){
+        string line=step?stepCount+text:text;
+        Label("Progress").Text=line; Label("Progress").ToolTip=line;
+        if(active){
+            if(taskStage!=text){taskStage=text;stageAge.Restart();}
+            MiniStatus();
+        }
+    }
+    bool Briefing(){return reading && resumeAfterBrief && paused && !stopRequested;}
+    static string Duration(TimeSpan time){
+        return time.TotalHours>=1?((int)time.TotalHours)+time.ToString(@"\:mm\:ss"):time.ToString(@"mm\:ss");
+    }
+    void ActivityClock(){
+        Label("Clock").Text=Label("MiniTaskClock").Text=Duration(elapsed.Elapsed);
+        string line=Briefing()?"播报后继续":String.IsNullOrWhiteSpace(taskStage)?"正在准备任务":taskStage;
+        // A slow local lookup need not involve the model. Keep the actual
+        // current action visible instead of guessing what it is waiting for.
+        if(active && stageAge.Elapsed.TotalSeconds>=6 && !stopping)
+            line+=" · "+(int)stageAge.Elapsed.TotalSeconds+" 秒";
+        Label("MiniTaskStep").Text=stepCount+line;
     }
     void MiniStatus(){
         if(input==null)return;
         var field=Get<TextBox>("MiniInput");
         bool hasText=input.Text.Length>0;
-        Show("MiniLabel",!hasText && !field.IsKeyboardFocused);
+        bool activity=(active || Briefing()) && !stopping && !speaking && !pointing && !hasText && !field.IsKeyboardFocused;
+        Show("MiniActivity",activity);
+        Show("MiniLabel",!activity && !hasText && !field.IsKeyboardFocused);
+        if(activity){
+            Label("MiniTaskTitle").Text=(live?"":"预演 · ")+(taskCaption.Length>0?taskCaption:"正在处理任务");
+            ActivityClock();
+        }
         Show("MiniMode",!inCall && !hasText && !pointing && !active && !waiting && !paused);
         Show("MiniSend",hasText && !pointing);
         Btn("MiniSend").IsEnabled=ready && !stopping && input.Text.Trim().Length>0;
@@ -94,12 +120,13 @@ sealed partial class PanelApp {
         else if(inCall && !muted && !active && lastVoiceHint.Length>0)s=lastVoiceHint;
         else if(waiting)s=assisting?"我在等这一步":inCall && !muted?"直接说出选择":"输入回答";
         else if(paused)s=inCall && !muted?"已暂停，直接说继续":"已暂停";
-        else if(active)s=compactLine.Length>0?compactLine:"正在执行…";
+        else if(active)s=taskStage.Length>0?taskStage:"正在执行…";
         else if(inCall)s=muted?"已静音，可打字":"通话中，随时说";
         else s=fresh?"输入指令":"继续输入";
         Label("MiniLabel").Text=s;
         Label("MiniLabel").Foreground=Color(inCall && !muted || active || waiting?"#1A1F27":"#616774");
-        field.ToolTip=inCall && !muted?"正在本机听写，随时打断。也可以打字。":(live?"实操":"预演")+" · 输入后按 Enter。需要看屏时，画面和任务会发给 DeepSeek。";
+        field.ToolTip=activity?taskCaption+"\n"+Label("MiniTaskStep").Text:
+            inCall && !muted?"正在本机听写，随时打断。也可以打字。":(live?"实操":"预演")+" · 输入后按 Enter。需要看屏时，画面和任务会发给 DeepSeek。";
     }
     void HideReceipt(){
         resultAge.Reset();receipt=false;
@@ -236,7 +263,7 @@ sealed partial class PanelApp {
             foreach(UIElement entry in ((StackPanel)item.Child).Children)if(entry is Button)entry.IsEnabled=false;
         }
     }
-    double CompactWidth(){return pointing?184:receipt?332:inCall && (active || paused || waiting || input.Text.Length>0)?322:294;}
+    double CompactWidth(){return pointing?184:(active || Briefing())?(inCall?368:330):receipt?332:inCall && (paused || waiting || input.Text.Length>0)?322:294;}
     void Dock(bool fold){
         var area=SystemParameters.WorkArea;
         bool changed=fold!=mini;
@@ -376,19 +403,21 @@ sealed partial class PanelApp {
             return;
         }
         if(waiting)DisableChoices();
-        HideReceipt();compactLine="";
+        HideReceipt();taskStage=stepCount="";
+        if(!resume)taskCaption="";
         if(fresh){Label("Goal").Text=text;Label("Actions").Text="";Label("PlanTitle").Text="正在准备任务";}
         bool pin=pinned;pinned=false;
         bool reset=fresh;
         fresh=replay=details=settings=false;
         if(handback!=null)Add("看到你操作了这一步，我先核对结果。");
         else if(!resume)Add(text,true,false,null,spoken!=null);
-        active=true;paused=waiting=stopRequested=assisting=watching=false;
+        active=true;paused=waiting=stopRequested=assisting=watching=unfinished=false;
         int request=++id;
         if(spoken==null && selection==null)input.Clear();
         Keyboard.ClearFocus();
         if(GetForegroundWindow()==handle)BackTo(target);
-        elapsed.Restart();Label("Clock").Text="0 s";
+        if(resume)elapsed.Start();else elapsed.Restart();
+        Label("Clock").Text=Duration(elapsed.Elapsed);
         State(live?"实操中":"预演中","#007AFF");Progress(resume?"正在重新查看屏幕":"正在接收指令…");
         Update();
         Write(new {op="run",id=request,text=text,live=live,fresh=reset,@long=Get<CheckBox>("LongMode").IsChecked==true,
@@ -405,7 +434,7 @@ sealed partial class PanelApp {
         Write(new{op="pause",id=id});
     }
     void Stop(){
-        resumeMuted=false;
+        resumeMuted=unfinished=false;
         HideReceipt();
         CancelReading();
         if(pointing || pinned)TogglePin();
@@ -422,7 +451,7 @@ sealed partial class PanelApp {
         IdleTranscript();Update();
     }
     void Reset(){
-        resumeMuted=false;
+        resumeMuted=unfinished=false;
         HideReceipt();
         CancelReading();
         DiscardPhrase();
@@ -430,6 +459,7 @@ sealed partial class PanelApp {
         id++;active=paused=waiting=stopping=stopRequested=assisting=watching=false;
         if(ready)Write(new{op="clear",id=id});
         fresh=true;details=replay=settings=false;last="";messages.Children.Clear();actions.Clear();activeChoices.Clear();
+        taskCaption=taskStage=stepCount="";
         Get<CheckBox>("LongMode").IsChecked=false;Show("Restore",false);Label("Actions").Text="";
         unknown=calls=zooms=0;tokens=inTok=outTok=0;Usage();elapsed.Reset();Label("Clock").Text="";
         input.Clear();if(!inCall)input.Focus();State(ready?"就绪":"正在启动","#19AD63");Help();IdleTranscript();Update();
@@ -512,10 +542,9 @@ sealed partial class PanelApp {
                 BackTo(dest==IntPtr.Zero?target:dest);
                 break;
             case "progress":
-                compactLine=text;
-                Progress(Convert.ToInt32(e["turn"])==0?text:e["turn"]+"/"+e["limit"]+" 轮  ·  "+text);
+                Progress(text,true);
                 if(e.ContainsKey("record") && (bool)e["record"]){
-                    actions.Insert(0,elapsed.Elapsed.ToString(@"mm\:ss")+"  "+text);
+                    actions.Insert(0,Duration(elapsed.Elapsed)+"  "+text);
                     if(actions.Count>10)actions.RemoveAt(10);
                     Label("Actions").Text=String.Join("\n",actions);
                 }
@@ -523,11 +552,12 @@ sealed partial class PanelApp {
             case "say": if(text!=last){Add(text);Receipt(text,false);}break;
             case "end":
                 elapsed.Stop();active=stopping=false;
-                Label("Clock").Text=elapsed.Elapsed.ToString(@"mm\:ss");
+                Label("Clock").Text=Duration(elapsed.Elapsed);
                 string status=(string)e["status"];
                 if(stopRequested && status!="error"){status="stopped";text="已停止。";}
                 stopRequested=false;
                 waiting=status=="asked";paused=status=="paused";
+                unfinished=status=="partial" || status=="unverified";
                 assisting=waiting && e.ContainsKey("assist") && (bool)e["assist"];
                 watching=assisting && e.ContainsKey("watching") && (bool)e["watching"];
                 replay=!live && (status=="done" || status=="unverified");
@@ -627,8 +657,12 @@ sealed partial class PanelApp {
         var steps=new List<string>();
         foreach(object step in (System.Collections.IEnumerable)e["steps"])steps.Add(step.ToString());
         int done=Convert.ToInt32(e["done"]);
-        if(steps.Count==0)Label("PlanTitle").Text="任务详情   ·   "+Label("Goal").Text.Replace("\n"," ");
-        else Label("PlanTitle").Text=String.Format("{0}/{1}   ·   {2}",done,steps.Count,done<steps.Count?steps[done]:"步骤已走完");
+        taskCaption=e.ContainsKey("title")?e["title"].ToString():"";
+        stepCount=steps.Count>1 && done<steps.Count?String.Format("{0}/{1}  ·  ",done+1,steps.Count):"";
+        string head=taskCaption.Length>0?taskCaption:"任务详情";
+        if(steps.Count==0)Label("PlanTitle").Text=head;
+        else Label("PlanTitle").Text=String.Format("{0}   ·   {1}/{2} 已完成",head,done,steps.Count);
+        if(active)MiniStatus();
         var body=Get<StackPanel>("Steps");
         body.Children.Clear();
         if(steps.Count==0)steps.Add("暂无步骤，长任务会在这里显示计划。");
@@ -724,7 +758,7 @@ sealed partial class PanelApp {
     }
     void ClearCall(){
         reconnecting=false;lastVoiceHint="";
-        inCall=connected=speaking=muted=interruptedWork=resumeMuted=false;
+        inCall=connected=speaking=muted=interruptedWork=resumeMuted=resumeAfterBrief=false;
         callId=callTurn=ignoredTurn=0;
         deferred=null;
         CancelReading();callClock.Reset();
@@ -740,6 +774,7 @@ sealed partial class PanelApp {
         Progress("通话已结束，麦克风已关闭。");Update();
     }
     void CancelReading(){
+        resumeAfterBrief=false;
         if(!reading)return;
         reading=false;narration++;
         if(inCall && ready && !closing){
@@ -763,8 +798,9 @@ sealed partial class PanelApp {
         if(action=="ignore"){IdleTranscript();return;}
         if(action=="brief"){
             if(active || stopping){deferred=e;return;}
+            resumeAfterBrief=interruptedWork && paused && !waiting && !stopRequested && !fresh;
             reading=true;narration++;
-            Write(new{op="call_brief",call=callId,turn=callTurn,serial=narration,topic=text});
+            Write(new{op="call_brief",call=callId,turn=callTurn,serial=narration,topic=text,continuing=resumeAfterBrief});
             IdleTranscript();CallStatus();return;
         }
         if(action=="repeat" && waiting){AskThenListen(true);return;}
@@ -803,6 +839,10 @@ sealed partial class PanelApp {
         }
         if(active || stopping){deferred=e;Transcript("已听到，正在切换任务…");return;}
         if(pointing)TogglePin();
+        if(action=="resume" && unfinished && !paused && !fresh && !waiting && !stopRequested){
+            Submit(false,"继续");
+            IdleTranscript();return;
+        }
         if(action=="resume" && (!paused || fresh || waiting)){
             Transcript(waiting?"请先说出你的选择":"需要我接着做什么？");return;
         }
@@ -836,13 +876,17 @@ sealed partial class PanelApp {
         if(stage=="read_done"){
             if(!reading || Convert.ToInt32(e["serial"])!=narration)return;
             reading=false;
+            bool go=resumeAfterBrief && turn==callTurn && paused && !waiting && !stopRequested &&
+                !speaking && connected && !muted && !pointing && !settings && input.Text.Length==0;
+            resumeAfterBrief=false;
             if(test && (bool)e["ok"])readInTest=true;
             IdleTranscript();CallStatus();
+            if(go)Submit(true,null,"");
             if(test)TestStep("read_done","");
             return;
         }
         if(stage=="reconnecting"){
-            connected=speaking=reading=false;reconnecting=true;lastVoiceHint="";
+            connected=speaking=reading=resumeAfterBrief=false;reconnecting=true;lastVoiceHint="";
             deferred=null;Transcript(text);CallStatus();Update();return;
         }
         if(stage=="ready"){
@@ -861,8 +905,10 @@ sealed partial class PanelApp {
             if(stage=="start"){
                 lastVoiceHint="";
                 if(turn==callTurn)return;
-                if(reading){reading=false;narration++;}
-                interruptedWork=active && !stopping;
+                // A follow-up can arrive while the first progress answer is
+                // being read. Both asides belong to the same running task.
+                interruptedWork=(active && !stopping) || Briefing();
+                if(reading){reading=resumeAfterBrief=false;narration++;}
                 callTurn=turn;speaking=true;deferred=null;
                 if(active)Progress("正在听你说，已请求暂停上一步");
                 Transcript("正在听…");Update();
@@ -977,7 +1023,7 @@ sealed partial class PanelApp {
         timer.Tick+=delegate{
             if(resultAge.IsRunning && resultAge.Elapsed.TotalSeconds>7 && !waiting)HideReceipt();
             if(inCall && callClock.IsRunning)
-                Label("CallTime").Text=callClock.Elapsed.ToString(callClock.Elapsed.TotalHours>=1?@"h\:mm\:ss":@"mm\:ss");
+                Label("CallTime").Text=Duration(callClock.Elapsed);
             if(pinTime.IsRunning){
                 int remaining=3-(int)pinTime.Elapsed.TotalSeconds;
                 if(remaining<=0){pinTime.Reset();Write(new{op="point",id=id});}
@@ -985,7 +1031,7 @@ sealed partial class PanelApp {
             }
             var front=GetForegroundWindow();
             Remember(front);
-            if(active)Label("Clock").Text=elapsed.Elapsed.ToString(@"mm\:ss");
+            if(active)ActivityClock();
         };
         w.SourceInitialized+=delegate{Init();};
         w.Loaded+=delegate{
@@ -1074,7 +1120,7 @@ sealed partial class PanelApp {
         }else if(phase==7 && kind=="end"){
             phase++;Reset();Get<CheckBox>("LongMode").IsChecked=true;Fill("找到季度报告，核对名称后打开");Submit(false);
         }else if(phase==8 && waiting){
-            if(!Label("PlanTitle").Text.StartsWith("1/3"))throw new Exception("plan");
+            if(!Label("PlanTitle").Text.Contains("1/3 已完成") || taskCaption.Length==0)throw new Exception("plan");
             details=true;Update();Snapshot("plan");details=false;OpenSettings();Snapshot("settings");
             phase++;Reset();Microphone();
         }else if(phase==9 && kind=="call_ready"){
@@ -1238,6 +1284,8 @@ sealed partial class PanelApp {
             ((Button)Get<WrapPanel>("MiniChoices").Children[1]).RaiseEvent(new RoutedEventArgs(Button.ClickEvent));
         }else if(phase==60 && kind=="fixture"){
             if(!mini || !active || waiting || receipt || !text.Contains("我选第2项"))throw new Exception("compact selection");
+            if(Get<Grid>("MiniActivity").Visibility!=Visibility.Visible || String.IsNullOrWhiteSpace(Label("MiniTaskTitle").Text)
+               || String.IsNullOrWhiteSpace(Label("MiniTaskStep").Text))throw new Exception("compact task title");
             phase++;Snapshot("compact-doing");Stop();
         }else if(phase==61 && kind=="end"){
             phase++;Reset();Dock(true);Microphone();
@@ -1335,6 +1383,24 @@ sealed partial class PanelApp {
             phase++;
         }else if(phase==92 && kind=="end"){
             if(active || waiting || paused || !text.Contains("已收起公告"))throw new Exception("text dismiss");
+            Reset();Dock(true);phase++;Microphone();
+        }else if(phase==93 && kind=="call_ready"){
+            phase++;Sample("搜索 Python 文档，然后告诉我版本号");
+        }else if(phase==94 && kind=="fixture"){
+            if(!active || !mini || !taskCaption.Contains("Python"))throw new Exception("missing task caption");
+            Snapshot("compact-progress");phase++;Sample("现在做到哪一步了");
+        }else if(phase==95 && kind=="brief"){
+            if(!paused || !resumeAfterBrief || !text.Contains("接着做"))throw new Exception("progress interrupted");
+            if(Get<Grid>("MiniActivity").Visibility!=Visibility.Visible || !Label("MiniTaskTitle").Text.Contains("Python")
+                || !Label("MiniTaskStep").Text.Contains("播报后继续"))throw new Exception("progress title lost");
+            if(Duration(TimeSpan.FromHours(25))!="25:00:00")throw new Exception("task clock rollover");
+            phase++;
+        }else if(phase==96 && kind=="fixture"){
+            if(!active || !mini || !inCall || !taskCaption.Contains("Python") || text.Contains("做到哪一步"))
+                throw new Exception("progress did not resume goal");
+            phase++;Hangup();
+        }else if(phase==97 && kind=="end"){
+            if(active || waiting || paused || inCall)throw new Exception("unexpected resume");
             FinishTest("ok");
         }
     }

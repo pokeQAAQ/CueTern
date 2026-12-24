@@ -95,6 +95,7 @@ class Locate {
             }
         }
         if(rules.Count==0 || root==null)return result;
+        var bounds=root.Current.BoundingRectangle;
         var byName=rules.Count==1?rules[0]:(Condition)new OrCondition(rules.ToArray());
         var nodes=root.FindAll(TreeScope.Descendants,new AndCondition(byName,
             new PropertyCondition(AutomationElement.IsOffscreenProperty,false),
@@ -107,6 +108,21 @@ class Locate {
                 if(e.IsPassword || e.IsOffscreen)continue;
                 var rect=e.BoundingRectangle;
                 if(rect.IsEmpty || rect.Width<4 || rect.Height<4 || rect.Width>3600 || rect.Height>180)continue;
+                // Some WPF ScrollViewers return IsOffscreen=false even for a
+                // row many screens below their clip. Require the physical
+                // center to be in this window and within its scroll parents.
+                var center=new Point(rect.X+rect.Width*.5,rect.Y+rect.Height*.5);
+                if(!bounds.Contains(center))continue;
+                var ancestor=n;
+                bool clipped=false;
+                for(int level=0;level<24;level++){
+                    ancestor=TreeWalker.ControlViewWalker.GetParent(ancestor);
+                    if(ancestor==null || Automation.Compare(root,ancestor))break;
+                    if(!(bool)ancestor.GetCurrentPropertyValue(AutomationElement.IsScrollPatternAvailableProperty))continue;
+                    var box=ancestor.Current.BoundingRectangle;
+                    if(!box.IsEmpty && !box.Contains(center)){clipped=true;break;}
+                }
+                if(clipped)continue;
                 var name=e.Name??"";
                 var aid=e.AutomationId??"";
                 result.Add(new{role=e.ControlType.ProgrammaticName.Replace("ControlType.",""),
@@ -114,7 +130,36 @@ class Locate {
                     enabled=e.IsEnabled,x=rect.X,y=rect.Y,w=rect.Width,h=rect.Height});
             }catch(ElementNotAvailableException){}
         }
-        return result;
+        return h==GetForegroundWindow()?result:new List<object>();
+    }
+    // Only observe the scrolling ancestors at a visible point. Never invoke a
+    // pattern here. The worker posts the wheel through its usual input guard.
+    static List<object> ScrollInfo(Dict r){
+        var result=new List<object>();
+        var hwnd=new IntPtr(Convert.ToInt64(r["hwnd"]));
+        if(hwnd==IntPtr.Zero || hwnd!=GetForegroundWindow())return result;
+        var root=AutomationElement.FromHandle(hwnd);
+        var pt=new Point(Convert.ToInt32(r["x"]),Convert.ToInt32(r["y"]));
+        var node=AutomationElement.FromPoint(pt);
+        for(int i=0;node!=null && i<35;i++,node=TreeWalker.ControlViewWalker.GetParent(node)){
+            if(hwnd!=GetForegroundWindow())break;
+            var e=node.Current;
+            if(e.IsPassword || e.ControlType==ControlType.Spinner || e.ControlType==ControlType.Slider ||
+               e.ControlType==ControlType.ComboBox)
+                return new List<object>{new{blocked=true}};
+            object pattern;
+            if(e.IsEnabled && !e.IsOffscreen && node.TryGetCurrentPattern(ScrollPattern.Pattern,out pattern)){
+                var scroll=((ScrollPattern)pattern).Current;
+                var rect=e.BoundingRectangle;
+                if(scroll.VerticallyScrollable && rect.Contains(pt) && rect.Height>=70 && rect.Width>=100 &&
+                   scroll.VerticalScrollPercent>=0 && scroll.VerticalScrollPercent<=100){
+                    result.Add(new{runtime=RuntimeKey(node),percent=scroll.VerticalScrollPercent,
+                        view=scroll.VerticalViewSize,x=rect.X,y=rect.Y,w=rect.Width,h=rect.Height});
+                }
+            }
+            if(Automation.Compare(node,root) && hwnd==GetForegroundWindow())return result;
+        }
+        return new List<object>();
     }
     // Only report equality for a search query we have just typed. Never return
     // field text, and decline protected fields, different windows and addresses.
@@ -189,7 +234,7 @@ class Locate {
             try{
                 var r=json.Deserialize<Dict>(line);
                 string op=(string)r["op"];
-                object response=op=="ocr"?Read(r):op=="find"?Find(r):op=="sameQuery" || op=="sameSearch"?SameQuery(r):
+                object response=op=="ocr"?Read(r):op=="find"?Find(r):op=="scrollInfo"?ScrollInfo(r):op=="sameQuery" || op=="sameSearch"?SameQuery(r):
                     Probe((int)r["x"],(int)r["y"],op=="focus");
                 Console.WriteLine(json.Serialize(response));
             }catch(Exception e){Console.WriteLine(json.Serialize(new{error=e.GetType().Name}));}

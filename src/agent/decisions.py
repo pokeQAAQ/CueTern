@@ -229,6 +229,10 @@ class AutomaticGate(SafetyGate):
         if v.action=="deny" or not self.live:
             return v
         job=self.job
+        if (cmd.verb=="scroll" and getattr(job,"scroll_ticket",None) and not job.kill.stopped
+                and not self.held_keys() and not self.mouse_held() and only_score(v)
+                and cmd.args.get("dx")==0 and cmd.args.get("dy")==job.scroll_ticket.amount):
+            return replace(v,action="allow",reason="checked scroll region",confirmed=False)
         entry=getattr(job,"entry",None)
         if (cmd.verb in {"type","press"} and entry and entry.permits(cmd)
                 and not self.held_keys() and not self.mouse_held()

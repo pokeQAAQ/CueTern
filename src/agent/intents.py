@@ -99,7 +99,11 @@ def command(text):
     s=key(text)
     if not s or len(s)>48:
         return ""
-    if s in CONTINUE:
+    # Speech often appends a particle or a short encouragement. Only absorb
+    # a complete continuation, never swallow a correction or a new target.
+    if s in CONTINUE or s in {"别停继续","别停接着做","继续别停","继续别停下","恢复任务","恢复执行"} or re.fullmatch(
+            r"(?:请|你|自己|帮我|给我|快点|赶紧|直接|自动|那|好|好的)*"
+            r"(?:继续|接着)(?:之前的任务|刚才的任务|上个任务|往下找|往下做|执行|操作|完成|找|做|弄|来|呀|嘛|啊|啦|吧|呗|哦|呢|下去|别停|不要停|别停下)*",s):
         return "continue"
     if HANDLED.fullmatch(s):
         return "handled"

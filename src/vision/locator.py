@@ -179,7 +179,8 @@ def native_match(items, point, label):
         if field and el["enabled"] and 20<=w<=3600 and h<=125:
             # Place editable focus away from the clear, mic or dropdown icons.
             return Hit(round(l+w*.42),round(t+h*.5),label,"输入框",el["role"],el)
-        if (el["role"] not in ROLES and el["role"]!="Edit") or (w>380 and el["role"]!="Edit") or h>128:
+        max_width=min(820,max(380,h*12)) if el["role"] in {"Button","ListItem","Hyperlink","TabItem"} else 380
+        if (el["role"] not in ROLES and el["role"]!="Edit") or (w>max_width and el["role"]!="Edit") or h>128:
             continue
         name = el["name"].strip()
         if not name or norm(name) not in expected:
