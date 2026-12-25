@@ -61,12 +61,12 @@ try {
     $writer.Dispose()
     $source.Dispose()
 }
-$gui=@('/target:winexe','/reference:System.Xaml.dll','/reference:System.Security.dll',"/win32icon:$bin\CueTern.ico",'/resource:assets\cuetern.png,cuetern.png')
-& "$fx\csc.exe" @common @wpf @gui "/out:$bin\CueTern.exe" /resource:src\ui\Panel.xaml,Panel.xaml src\ui\Panel.cs src\ui\Preferences.cs src\ui\Version.cs
+$gui=@('/target:winexe','/reference:System.Xaml.dll','/reference:System.Security.dll',"/win32icon:$bin\CueTern.ico",'/resource:assets\cuetern.png,cuetern.png','/resource:src\ui\Fluent.xaml,Fluent.xaml')
+& "$fx\csc.exe" @common @wpf @gui "/out:$bin\CueTern.exe" /resource:src\ui\Panel.xaml,Panel.xaml src\ui\Panel.cs src\ui\PanelView.cs src\ui\Preferences.cs src\ui\Fluent.cs src\ui\Version.cs
 if ($LASTEXITCODE -ne 0) {throw 'CueTern build failed'}
 if ($AppOnly) { return }
 & $Python -X utf8 scripts\package.py --bin $bin --out "$Output\payload.zip"
 if ($LASTEXITCODE -ne 0) {throw 'Payload build failed'}
-& "$fx\csc.exe" @common @wpf @gui /reference:System.IO.Compression.dll /reference:System.IO.Compression.FileSystem.dll /reference:System.Net.Http.dll /reference:System.Windows.Forms.dll "/out:$Output\CueTern-Setup-x64.exe" "/resource:$Output\payload.zip,payload.zip" /resource:scripts\assets.lock.json,assets.lock.json /resource:src\ui\Setup.xaml,Setup.xaml src\ui\Setup.cs src\ui\Version.cs
+& "$fx\csc.exe" @common @wpf @gui /reference:System.IO.Compression.dll /reference:System.IO.Compression.FileSystem.dll /reference:System.Net.Http.dll /reference:System.Windows.Forms.dll "/out:$Output\CueTern-Setup-x64.exe" "/resource:$Output\payload.zip,payload.zip" /resource:scripts\assets.lock.json,assets.lock.json /resource:src\ui\Setup.xaml,Setup.xaml src\ui\Setup.cs src\ui\Fluent.cs src\ui\Version.cs
 if ($LASTEXITCODE -ne 0) {throw 'Installer build failed'}
 Get-FileHash -LiteralPath "$Output\CueTern-Setup-x64.exe"

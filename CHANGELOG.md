@@ -1,5 +1,12 @@
 # Changelog
 
+## 0.6.0 · Voice controls and task progress
+
+- Use the new white and mint tern in the desktop executable, panel and installer. Pick the light or dark palette at startup from Windows app preferences.
+- Drag the bird to move the overlay even during a call. Call duration, work time and current step share the available space. Keep mute, task stop and hang-up separate.
+- Give typed follow-ups their own row as soon as a draft starts. Show numbered choices and retain earlier answers as text. Keep completed step counts visible beside long titles.
+- Use the same WPF controls for both themes. Test layout, action names, text contrast, voice levels and overflow using offline fixtures at four DPI scales.
+
 ## 0.5.4 · Continuing a lookup across window changes
 
 - Keep the current task when a user answers a same-name question by voice or text. Recheck the window, search term and ordered list before applying a choice. A plain resume never chooses a recipient.

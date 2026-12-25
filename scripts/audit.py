@@ -15,8 +15,9 @@ import zipfile
 
 ROOT = Path(__file__).resolve().parents[1]
 ART = {"assets/cuetern.png", *("docs/images/" + name + ".png" for name in (
-    "calling", "app-choice", "plan", "compact-ready", "compact-call", "compact-progress"))}
+    "start", "calling", "app-choice", "plan", "compact-ready", "compact-call", "compact-progress"))}
 EXT = {".py", ".ps1", ".cs", ".xaml", ".md", ".txt", ".json", ".toml", ".yml", ".yaml"}
+DESIGN_SKILL = {".agents/skills/cuetern-fluent/SKILL.md", ".agents/skills/cuetern-fluent/agents/openai.yaml"}
 SPECIAL = {".env.example", ".gitignore", ".gitattributes", "LICENSE", "NOTICE"}
 AREAS = {"assets", "docs", "licenses", "scripts", "src", "tests", "third_party", ".github"}
 PATTERNS = {
@@ -49,7 +50,7 @@ def check_source(name, mode):
                          "captures", "credentials", "private", "user-data", "logs", ".venv"}
            or part.lower().startswith(".env") and name != ".env.example" for part in path.parts):
         raise ValueError("Private file or directory in Git")
-    if len(path.parts) > 1 and path.parts[0] not in AREAS:
+    if len(path.parts) > 1 and path.parts[0] not in AREAS and name not in DESIGN_SKILL:
         raise ValueError("Unexpected source directory")
     if name in SPECIAL or name in ART or path.suffix in EXT:
         return

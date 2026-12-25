@@ -1,5 +1,13 @@
 # Validation notes
 
+## Panel and installer
+
+Run `.\scripts\check-layout.ps1` from the source checkout for offline WPF checks. This command compiles the real UI with a separate entry point. It never shows the panel, starts its worker or opens a microphone. The test sets the root DPI to 100%, 125%, 150% and 200% for light and dark palettes. The fixtures check control bounds, overlaps, contrast for text and key backgrounds, microphone levels, questions, scrolling, small work areas and keyboard access to covered controls. They use fictional data.
+
+Add `-Render` to write PNGs into `.build/layouts/<theme>-<scale>`. Inspect text, icon edges and clipping in addition to the automatic checks. A rendered layout cannot establish which hardware is active, how an actual monitor handles scaling changes or how well speech is recognized.
+
+The standard `.\scripts\test.ps1` also runs this suite. It builds an isolated installation and runs the panel with its fixture worker through `--check`. Pass `--check --dark` to that isolated client for the dark variant. To render the installer after building, run `.build\CueTern-Setup-x64.exe --preview <new-png-path>` or use `--preview-dark` with a separate path. Preview uses a placeholder install folder and writes a new image without installing.
+
 ## Application lookup and interruption checks
 
 Run `test_field_path` and `test_field_surface` together to exercise the handoff between native controls and drawing. Hide focus, withhold the value provider, replace the search control, and expose only the search or result. Each successful fixture must enter one query and one body, post one submission, then observe new content without a provider call. A negative fixture changes focus to a protected control and must receive no text.

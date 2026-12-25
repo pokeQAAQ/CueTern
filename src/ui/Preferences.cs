@@ -1,11 +1,9 @@
 using System;
 using System.IO;
 using System.Text;
-using System.Reflection;
 using System.Security.Cryptography;
 using System.Windows.Controls;
 using System.Windows.Input;
-using System.Windows.Media.Imaging;
 
 sealed partial class PanelApp {
     static readonly string UserData=Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.LocalApplicationData),"CueTern");
@@ -40,11 +38,7 @@ sealed partial class PanelApp {
         return "…"+s.Substring(start);
     }
     void ConnectSettings(){
-        var mark=new BitmapImage();
-        using(var stream=Assembly.GetExecutingAssembly().GetManifestResourceStream("cuetern.png")){
-            mark.BeginInit();mark.CacheOption=BitmapCacheOption.OnLoad;mark.DecodePixelWidth=112;
-            mark.StreamSource=stream;mark.EndInit();mark.Freeze();
-        }
+        var mark=Fluent.Brand(112);
         Get<Image>("MiniMark").Source=Get<Image>("SettingsMark").Source=Get<Image>("HeroMark").Source=mark;
         w.Icon=mark;
         On("KeyEdit",delegate{

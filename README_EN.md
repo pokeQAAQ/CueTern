@@ -3,11 +3,13 @@
 <p align="center">An open-source, voice-first desktop assistant for Windows.</p>
 <p align="center"><a href="https://github.com/pokeQAAQ/CueTern/releases/latest/download/CueTern-Setup-x64.exe"><b>Download for Windows x64</b></a> · <a href="README.md">中文</a> · <a href="SECURITY.md">Privacy</a> · <a href="CONTRIBUTING.md">Build from source</a></p>
 
-<p align="center"><img src="docs/images/compact-ready.png" width="294" alt="The compact overlay with an input field and a microphone"></p>
+<p align="center"><img src="docs/images/compact-ready.png" width="324" alt="The compact overlay with an input field and a microphone"></p>
 
 Start a call once. Speak a task, interrupt it, change your mind, or answer a question without pressing Send. You can also type a follow-up at any time. The current interface and command vocabulary focus on Mandarin Chinese.
 
-<p align="center"><img src="docs/images/compact-progress.png" width="352" alt="An active task with a short title, elapsed time and current action"></p>
+Click the bird for the full panel or drag it to dock the overlay on either side. CueTern reads your Windows app theme at startup. [See both light and dark views](docs/brand.md).
+
+<p align="center"><img src="docs/images/compact-progress.png" width="408" alt="An active task with a short title, elapsed time and current action"></p>
 
 The overlay summarizes your request locally and shows elapsed time and the current step. Ask **现在做到哪一步了** during a call to hear progress and let the task carry on. New, verified progress extends the planning window automatically. An explicit pause or stop stays in effect.
 
@@ -18,7 +20,7 @@ The overlay summarizes your request locally and shows elapsed time and the curre
 3. Click the microphone. Try **打开记事本** (open Notepad), **暂停** (pause), **继续** (continue), or **现在做到哪一步了** (progress). If asked to choose, say **第二个** (the second one). Type and press Enter at any time.
 4. **实操** controls the real desktop. **预演** previews a model plan without injecting actions. Cloud-assisted preview also sends screen images. Double-tap Esc for an emergency stop. Say **挂断** to end the call.
 
-<p align="center"><img src="docs/images/calling.png" width="330" alt="Continuous voice session"> <img src="docs/images/plan.png" width="330" alt="Task progress"></p>
+<p align="center"><img src="docs/images/calling.png" width="360" alt="Continuous voice session"> <img src="docs/images/plan.png" width="360" alt="Task progress"></p>
 
 ## Capabilities
 

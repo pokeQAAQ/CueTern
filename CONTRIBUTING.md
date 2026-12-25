@@ -2,6 +2,10 @@
 
 CueTern targets 64-bit Windows. Issues and pull requests are welcome in Chinese or English. Keep the overlay simple and provide a working keyboard path for every critical control.
 
+## Windows interface
+
+For changes to the overlay, settings or installer, see the project skill at `.agents/skills/cuetern-fluent/SKILL.md` in the source checkout. Share the brushes and controls in `src/ui/Fluent.cs` and `Fluent.xaml`. Include light and dark examples from `.\scripts\check-layout.ps1 -Render` when they help reviewers. Use generated tasks for screenshots.
+
 ## Build
 
 Use Windows 11 x64, PowerShell, Python 3.12, the .NET Framework 4.8 Developer Pack and a Windows 10 or 11 SDK with UnionMetadata. Build from the repository root in an ordinary user session.

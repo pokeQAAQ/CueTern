@@ -38,7 +38,7 @@ def payload(binaries):
                  "CONTRIBUTING.md","CHANGELOG.md","assets/cuetern.png","docs/getting-started.md",
                  "docs/architecture.md","docs/validation.md","docs/brand.md","docs/images/compact-ready.png",
                  "docs/images/calling.png","docs/images/plan.png","docs/images/compact-call.png","docs/images/app-choice.png",
-                 "docs/images/compact-progress.png"):
+                 "docs/images/compact-progress.png","docs/images/start.png"):
         yield name,read(name)
     for f in sorted((BASE/"licenses").rglob("*")):
         if f.is_file() and f.suffix.lower() in {"",".txt",".md"}:

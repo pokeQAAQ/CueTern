@@ -23,6 +23,7 @@ if ($AudioFixtures) { $AudioFixtures=(Resolve-Path -LiteralPath $AudioFixtures).
 Push-Location -LiteralPath $root
 try {
     if (!$ReuseBuild) { & "$PSScriptRoot\build.ps1" -Python $Python }
+    & "$PSScriptRoot\check-layout.ps1"
     New-Item -ItemType Directory -Path $validation -Force | Out-Null
     try {
         Invoke-ValidationProgram "$build\CueTern-Setup-x64.exe" ('--verify-install "' + $validation + '"') 1800000

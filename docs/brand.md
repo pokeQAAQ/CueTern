@@ -1,10 +1,13 @@
 # CueTern · 声燕
 
-The mark pairs a white tern with three voice strokes. The source [PNG](../assets/cuetern.png) was generated for CueTern with the built-in image generation tool. The Windows build embeds the original image and packages the Windows icon at multiple sizes.
+A white tern and a mint wing share a deep teal tile. The open fork in the tail and the gap between the wings help the silhouette read at small sizes. The [source PNG](../assets/cuetern.png) was created for CueTern with ImageGen. The Windows build embeds this mark in the panel and installer and writes ten icon sizes from 16 to 256 pixels.
 
-## Original prompt
+<p><img src="images/start.png" width="360" alt="Light panel ready for a voice call or typed task"> <img src="images/calling.png" width="360" alt="Dark panel receiving a spoken task"></p>
 
-```text
-Use case: logo-brand
-Create one original premium Windows app icon for CueTern, a hands-free voice computer assistant. Square canvas, genuine transparent background outside one satin deep cobalt-blue rounded square, the square nearly filling the canvas with only 4% margin. In the center, a memorable simple iconic white arctic tern diving lightly toward the upper right, reduced to a few bold sweeping geometric shapes with a forked tail. Its raised near wing forms three graceful rounded unequal upright voice-wave strokes, joined to the bird silhouette, negative space between feathers, a single sea-glass cyan accent on the far wing. Crisp vector-like curves, optically balanced, bold at 24 px. Subtly lighter upper left. No lettering, no drop shadow outside the tile, no outline, no sparkles, no face details, no microphone, no scene, no mockup, no texture or photorealism, no existing logos. Only the single finished app icon.
-```
+The interface draws on Microsoft Fluent 2 guidance for [spacing](https://fluent2.microsoft.design/layout), [type](https://fluent2.microsoft.design/typography) and [icons](https://fluent2.microsoft.design/iconography). CueTern uses its own colors and vector controls. The voice indicator responds to local audio levels. A crossed microphone means mute, a square stops the task and a handset ends the call.
+
+The screenshots use fictional tasks from the offline WPF layout tests. See [validation](validation.md) for the rendering commands.
+
+## Icon brief
+
+Design a square Windows icon with a stylized swallow rising to the right. Use a broad white wing and a second mint wing folded like paper, with the forked tail angled down to the left. Keep a strong silhouette against a rounded dark blue-green tile. Preserve transparent corners and omit lettering, external shadows and fine feather details.

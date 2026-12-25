@@ -19,6 +19,7 @@ using System.Windows.Media.Imaging;
 using Dictionary=System.Collections.Generic.Dictionary<string,object>;
 
 sealed class Setup {
+    static readonly string Version=Assembly.GetExecutingAssembly().GetName().Version.ToString(3);
     static readonly string Profile=Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.LocalApplicationData),"CueTern");
     static Stream Resource(string name){return Assembly.GetExecutingAssembly().GetManifestResourceStream(name);}
     static string TextResource(string name){using(var s=new StreamReader(Resource(name),Encoding.UTF8))return s.ReadToEnd();}
@@ -38,11 +39,8 @@ sealed class Setup {
         test=verification;
         if(test)return;
         using(var s=Resource("Setup.xaml"))w=(Window)XamlReader.Load(s);
-        var image=new BitmapImage();
-        using(var s=Resource("cuetern.png")){
-            image.BeginInit();image.CacheOption=BitmapCacheOption.OnLoad;image.DecodePixelWidth=148;
-            image.StreamSource=s;image.EndInit();image.Freeze();
-        }
+        Element<TextBlock>("Version").Text=Version+"  ·  Windows x64";
+        var image=Fluent.Brand(168);
         Element<Image>("Mark").Source=image;w.Icon=image;
         SelectFolder(Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.LocalApplicationData),"Programs","CueTern"));
         Element<Button>("Browse").Click+=delegate{
@@ -70,7 +68,7 @@ sealed class Setup {
                 Element<Button>("Browse").IsEnabled=true;
             }
             busy=false;Element<Button>("Continue").IsEnabled=true;
-            Element<Button>("Continue").Content=ready==null?"重试":"启动 CueTern";
+            Element<Button>("Continue").Content=ready==null?"重试":"启动声燕";
         };
         w.Closing+=delegate(object sender,System.ComponentModel.CancelEventArgs e){
             if(busy){e.Cancel=true;Report(-1,"正在写入文件，完成当前安装后即可关闭。");}
@@ -94,7 +92,7 @@ sealed class Setup {
         w.Dispatcher.Invoke(new Action(delegate{
             if(number>=0)Element<ProgressBar>("Bar").Value=number;
             var label=Element<TextBlock>("Status");
-            label.Foreground=number<0?Brushes.Firebrick:Brushes.SlateGray;
+            label.Foreground=(Brush)w.FindResource(number<0?"DangerInk":"Secondary");
             label.Text=text;label.ToolTip=text;
         }));
     }
@@ -235,7 +233,7 @@ sealed class Setup {
         string archive=Path.Combine(cache,"python.tar.gz");
         Report(1,"准备安装文件");
         FetchPython(archive);
-        string stage=Path.Combine(full,"app-0.5.4-"+Guid.NewGuid().ToString("N").Substring(0,8));
+        string stage=Path.Combine(full,"app-"+Version+"-"+Guid.NewGuid().ToString("N").Substring(0,8));
         if(Directory.Exists(stage))throw new IOException();
         Directory.CreateDirectory(stage);
         Report(13,"正在解包本机运行环境");
@@ -264,11 +262,13 @@ sealed class Setup {
                 return 1;
             }
         }
-        if(args.Length!=0 && !(args.Length==2 && args[0]=="--preview"))return 2;
+        bool preview=args.Length==2 && (args[0]=="--preview" || args[0]=="--preview-dark");
+        if(args.Length!=0 && !preview)return 2;
         try{
             var app=new Application();
+            Fluent.Load(preview?(bool?)(args[0]=="--preview-dark"):null);
             var setup=new Setup(false);
-            if(args.Length==2 && args[0]=="--preview"){
+            if(preview){
                 setup.w.ShowActivated=false;setup.w.ShowInTaskbar=false;
                 setup.SelectFolder(@"%LOCALAPPDATA%\Programs\CueTern");
                 setup.w.WindowStartupLocation=WindowStartupLocation.Manual;

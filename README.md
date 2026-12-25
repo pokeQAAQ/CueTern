@@ -5,15 +5,17 @@
 <p align="center">一款专为 Windows 设计的开源实时语音电脑助手。</p>
 <p align="center"><a href="https://github.com/pokeQAAQ/CueTern/releases/latest/download/CueTern-Setup-x64.exe"><b>下载 Windows x64 安装器</b></a>　·　<a href="README_EN.md">English</a>　·　<a href="docs/getting-started.md">使用指南</a>　·　<a href="SECURITY.md">隐私与安全</a></p>
 
-<p align="center"><img src="docs/images/compact-ready.png" width="294" alt="常驻屏幕边缘的声燕输入条"></p>
+<p align="center"><img src="docs/images/compact-ready.png" width="324" alt="常驻屏幕边缘的声燕输入条"></p>
 
-点一次麦克风，接下来直接说。你可以在任务执行中随时改口，回答完提问后，声燕会接着做。也可以随时切回打字。
+点一次「通话」，接下来直接说。你可以在任务执行中随时改口，回答完提问后，声燕会接着做。也可以随时切回打字。
+
+点左侧燕子展开侧栏，拖动它就能把浮条停到屏幕另一侧。声燕在启动时跟随 Windows 的浅色或深色设置。[查看两套界面](docs/brand.md)。
 
 > **你**　打开浏览器，新建一个标签页，然后搜索杭州天气。<br>
 > **你**　等一下，改成上海。<br>
 > **你**　现在做到哪一步了？
 
-<p align="center"><img src="docs/images/compact-progress.png" width="352" alt="执行时，浮条显示查阅 Python 文档、当前动作和计时"></p>
+<p align="center"><img src="docs/images/compact-progress.png" width="408" alt="浮条显示整理本周会议记录、当前步骤和用时"></p>
 
 执行时，浮条第一行显示任务短标题和用时，第二行显示当前步骤。标题由本机从你的要求中提炼，不单独消耗模型额度。通话里问一句「做到哪了」，声燕会报进度，再接着处理刚才的任务。
 
@@ -42,7 +44,7 @@
 3. 点麦克风开始通话，或在浮条中打字按 Enter。**实操会操作真实桌面。** 初次尝试建议先展开面板，选择「预演」。预演需要用到云端规划，也会发送画面。
 4. 说「暂停」保留上下文，说「停止任务」停止当前任务，说「挂断」结束通话。紧急情况下快速双按 Esc。
 
-<p align="center"><img src="docs/images/calling.png" width="330" alt="连续通话和文字输入">　<img src="docs/images/plan.png" width="330" alt="展开查看多步任务进度"></p>
+<p align="center"><img src="docs/images/calling.png" width="360" alt="深色界面中接收语音和文字输入">　<img src="docs/images/plan.png" width="360" alt="浅色界面中查看任务进度"></p>
 
 ## 能做什么
 
