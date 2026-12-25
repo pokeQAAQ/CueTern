@@ -174,6 +174,16 @@ sealed partial class PanelApp {
         Check(Bounds((TextBlock)pendingQuestion.Children[1]).Top>=viewport.Top-1,"question hidden");
         Check(Bounds((Button)pendingQuestion.Children[4]).Bottom<=viewport.Bottom+1,"short list clipped");
         Dock(true);Inspect("compact-choice","MiniNote","MiniChoices","MiniInput","MiniStop","MiniMute","MiniEnd");
+        // The worker can stream its question first and supply choices later.
+        // Replacing a receipt at the same width must not reuse its old height.
+        Receipt(question,false);Inspect("compact-interim","MiniNote","MiniInput","MiniMute","MiniEnd");
+        double initialHeight=w.Height;
+        Receipt(question,true,choices);Inspect("compact-reply","MiniNote","MiniChoices","MiniInput","MiniMute","MiniEnd");
+        var answerArea=Get<ScrollViewer>("ReceiptScroll");
+        Check(w.Height>initialHeight,"compact question kept the old height");
+        Check(answerArea.ScrollableHeight<1,"short choices require scrolling");
+        foreach(Button pick in Get<WrapPanel>("MiniChoices").Children)
+            Check(Bounds(pick).Bottom<=Bounds(answerArea).Bottom+1,"compact choice clipped");
         Receipt(new string('文',800),true,new[]{new string('项',100),"第二项"});
         Inspect("long-choice","MiniInput","MiniStop","MiniMute","MiniEnd");
         Check(w.Height<=SystemParameters.WorkArea.Height && w.Height<=CompactHeight+280,"receipt overflow");

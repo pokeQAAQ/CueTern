@@ -127,7 +127,8 @@ static class GlassTheme {
         add("Hairline", "#26203E6F","#38E6F1FF",text);
         add("Tray",     "#1A1D3969","#6F0B1221",baseColor);
         add("Clear",    "#00000000","#00000000",Brushes.Transparent);
-        add("Pearl",    "#DFFFFFFF","#EB555D70",baseColor);
+        add("Pearl",    "#DFFFFFFF","#EB555D70",highlight);
+        add("SelectionInk","#111722","#F7F8FE",selected);
         add("SwitchOff","#7F8796AD","#AE515C71",text);
         add("Snow",     "#FEFFFF","#FEFFFF",baseColor);
         // Only the outer pane uses a desktop backdrop. Internal controls

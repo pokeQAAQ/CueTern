@@ -11,7 +11,7 @@
    <Setter Property="Padding" Value="4,0"/>
    <Style.Triggers>
     <Trigger Property="Tag" Value="chosen">
-     <Setter Property="Foreground" Value="{StaticResource Ink}"/>
+     <Setter Property="Foreground" Value="{StaticResource SelectionInk}"/>
      <Setter Property="FontWeight" Value="Medium"/>
     </Trigger>
    </Style.Triggers>
@@ -375,7 +375,7 @@
      <Grid.RowDefinitions><RowDefinition Height="*"/><RowDefinition Height="54"/></Grid.RowDefinitions>
      <Border x:Name="MiniReceipt" Visibility="Collapsed" Margin="8,12,8,0" BorderBrush="{StaticResource Divider}" BorderThickness="0,0,0,1" Padding="0,0,0,12">
       <ScrollViewer x:Name="ReceiptScroll" VerticalScrollBarVisibility="Auto" HorizontalScrollBarVisibility="Disabled">
-       <StackPanel>
+       <StackPanel x:Name="ReceiptBody">
         <TextBlock x:Name="ReceiptHeading" FontSize="12" FontWeight="Medium" Foreground="{StaticResource AccentInk}" Margin="0,0,0,4"/>
         <TextBlock x:Name="MiniNote" FontSize="14" Foreground="{StaticResource Ink}" TextWrapping="Wrap" LineHeight="21"/>
         <WrapPanel x:Name="MiniChoices" Orientation="Horizontal"/>

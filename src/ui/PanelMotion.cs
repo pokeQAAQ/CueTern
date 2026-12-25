@@ -68,6 +68,9 @@ sealed partial class PanelApp {
     }
     void Pop(FrameworkElement el){
         if(!Animated || el.Visibility!=Visibility.Visible)return;
+        // A button keeps its full hit area throughout the appearance.
+        var button=el as Button;
+        if(button!=null && button.Content is FrameworkElement)el=(FrameworkElement)button.Content;
         var scale=new ScaleTransform();
         el.RenderTransformOrigin=new Point(.5,.5);el.RenderTransform=scale;
         Transition(el,275,delegate(double t){scale.ScaleX=scale.ScaleY=.74+.26*Glide(t);});

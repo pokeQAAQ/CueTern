@@ -176,6 +176,7 @@ sealed partial class PanelApp {
             list.Children.Add(b);
         }
         Show("MiniReceipt",true);Dock(true);Get<ScrollViewer>("ReceiptScroll").ScrollToTop();
+        Enter(Get<StackPanel>("ReceiptBody"),0,6,185);
     }
     void Update(){
         CaptureCallChange();
@@ -326,8 +327,16 @@ sealed partial class PanelApp {
         if(fold && receipt){
             var card=Get<Border>("MiniReceipt");
             card.MaxHeight=Math.Min(264,Math.Max(64,area.Height-CompactHeight-16));
-            card.Measure(new Size(width-38,Double.PositiveInfinity));
-            extra=Math.Ceiling(card.DesiredSize.Height);
+            // A spoken question may fill the same receipt twice in one
+            // dispatcher turn. Measure the changed content directly, before
+            // the ScrollViewer caches its old viewport at the same width.
+            var content=Get<StackPanel>("ReceiptBody");
+            var margin=card.Margin;var inset=card.Padding;var edge=card.BorderThickness;
+            double room=width-38-margin.Left-margin.Right-inset.Left-inset.Right-edge.Left-edge.Right;
+            content.InvalidateMeasure();
+            content.Measure(new Size(Math.Max(1,room),Double.PositiveInfinity));
+            double desired=content.DesiredSize.Height+inset.Top+inset.Bottom+edge.Top+edge.Bottom;
+            extra=Math.Ceiling(Math.Min(card.MaxHeight,desired+2)+margin.Top+margin.Bottom);
         }
         double height=fold?CompactHeight+extra:Math.Min(area.Height-12,PanelHeight);
         double x=left?area.Left+4:area.Right-width-4;
@@ -1355,6 +1364,8 @@ sealed partial class PanelApp {
             if(!mini || !waiting || !receipt || Get<WrapPanel>("MiniChoices").Children.Count!=2 ||
                     Get<TextBox>("MiniInput").Text.Length!=0)throw new Exception("compact question");
             Snapshot("compact-choose");phase++;
+            if(Get<ScrollViewer>("ReceiptScroll").ScrollableHeight>1)
+                throw new Exception("compact choices hidden below fold");
             ((Button)Get<WrapPanel>("MiniChoices").Children[1]).RaiseEvent(new RoutedEventArgs(Button.ClickEvent));
         }else if(phase==60 && kind=="fixture"){
             if(!mini || !active || waiting || receipt || !text.Contains("我选第2项"))throw new Exception("compact selection");

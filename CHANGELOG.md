@@ -6,6 +6,7 @@
 - Place a rounded Windows compositor backdrop behind the floating panel. Fall back to a solid base when transparency is unavailable.
 - Drag the mode lens and release to switch. Cancel outside the control. The settings back button now has its own space above the switch.
 - Split the call control into mute and hang-up buttons, animate the dock from its anchored edge and respond to audio levels with layered waves. Respect the Windows animation preference.
+- Recalculate the overlay height when a streamed question gains answer buttons. Short choices stay visible without scrolling.
 - Exercise transitions and layout at four DPI scales in both themes. Render reproducible offline previews with synthetic data.
 
 ## 0.6.0 · Voice controls and task progress
