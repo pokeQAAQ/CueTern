@@ -35,6 +35,15 @@ def route(text, *, options=(), answering=False, pinned=False):
         # model-provided option into a new user command based on a bare number.
         name = re.sub(r"^(?:我想要|我选择|我说的是|我要的是|我要|我选|选择|选|就选|就要|用)", "", s)
         labels = [key(x) for x in options]
+        # A visible choice can itself start with a selection verb. Compare
+        # both sides and send only the ordinal of an unambiguous option.
+        if answering and not pinned and re.fullmatch(r"(?:我选|我选择|选|选择|就选|就要|就用|就是|就)这[个项条]",s):
+            refs=[re.sub(r"^(?:选择|选)","",label) for label in labels]
+            if refs.count(s[-2:])==1:
+                return decision("submit",f"我选第{refs.index(s[-2:])+1}项")
+            return decision("ask",question="请说选项名称或第几个。")
+        if s in labels and labels.count(s)==1:
+            name=s
         if name in labels and labels.count(name)==1:
             if name=="我先手动操作":
                 return decision("pause",text)

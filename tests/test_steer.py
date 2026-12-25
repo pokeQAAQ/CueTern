@@ -43,6 +43,14 @@ class SpokenControl(unittest.TestCase):
         self.expect("pause","选第二个",options=["再找一次","我先手动操作"],answering=True)
         self.expect("submit","乙组",options=choices,answering=True)
 
+    def test_spoken_choice_can_start_with_a_verb(self):
+        for text in ("选这个","我选这个吧","选择这个","就这个。","就选这个"):
+            reply=route(text,options=["选这个","取消"],answering=True)
+            self.assertEqual((reply["action"],reply["text"]),("submit","我选第1项"))
+        self.expect("ask","选这个","就这个")
+        self.expect("ask","选这个",options=["上面那个","下面那个"],answering=True)
+        self.expect("ask","选这个",options=["这个","选这个"],answering=True)
+
     def test_plan_after_voice_correction(self):
         d=Conversation()
         d.submit(dict(text="找报告，选择编辑文档",live=True,long=True,profile="eco"))

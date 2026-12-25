@@ -42,7 +42,11 @@ def options(n):
 
 def delegated(text):
     s=key(text)
-    return bool(len(s)<=36 and re.fullmatch(
+    if len(s)>36:
+        return False
+    if re.fullmatch(r"(?:那就|那)?(?:请|麻烦)?(?:你(?:来|自己|帮我)?|帮我)(?:选|挑|选择|挑选)(?:一|1)?(?:个|条|项)(?:吧|就行|好了|啊)?",s):
+        return True
+    return bool(re.fullmatch(
         r"(?:那就|就|那)?(?:请|麻烦)?(?:你)?(?:帮我|直接)?"
         r"(?:(?:随便|任意|随机|自己)(?:挑|选|选择|挑选|点)(?:一|1)?(?:个|条|项)?"
         r"|随便(?:一个)?|任选一个|都可以|都行|哪个都行|你选|你来选|你决定|你自己决定)(?:吧|就行|好了|啊)?",s))
@@ -53,9 +57,9 @@ def answer(text,count):
     s=re.sub(r"(?:吧|呀|啊)$","",key(text))
     if delegated(text):
         return 0
-    if s in {"第一个","第1个","上面那个","最上面那个","就这个","选这个","就选这个"}:
-        if count>1 and "这个" in s:
-            return None
+    if count==1 and re.fullmatch(r"(?:我选|我选择|选|选择|就选|就要|就用|就是|就)这[个项条]",s):
+        return 0
+    if s in {"第一个","第1个","上面那个","最上面那个"}:
         return 0
     if s in {"最后一个","最下面那个"} or (count==2 and s=="下面那个"):
         return count-1
@@ -88,7 +92,7 @@ def respond(flow,dialog,msg):
     index=answer(text,count or 9)
     if index is None and flow.mode not in {"retry","continue"} and not re.fullmatch(
             r"(?:(?:我选|我选择|选|选择|点|就选)?第?[0-9一二三四五六七八九十两]+(?:个|项|条|个匹配项)?"
-            r"|选这个|就这个|中间|最上面|最下面|上面那个|下面那个)(?:吧|啊)?",key(text)):
+            r"|(?:我选|我选择|选|选择|就选|就要|就用|就是|就)这[个项条]|中间|最上面|最下面|上面那个|下面那个)(?:吧|啊)?",key(text)):
         return False
     if (not offer or not offer.valid(flow) or dialog.status!="asked" or not dialog.live or dialog.restored
             or msg.get("live") is not True or msg.get("point") or msg.get("fresh")):

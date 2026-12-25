@@ -7,9 +7,27 @@ from dataclasses import replace
 from unittest.mock import patch,AsyncMock
 from PIL import Image
 import locator
+import field_choice
+import phone
 import test_pipeline as harness
 from test_targeting import WIN,field
 import worker as w
+
+
+class AnswerRouting(unittest.TestCase):
+    def test_spoken_and_typed_delegation_have_the_same_scope(self):
+        for count in (1,2,3,4,9):
+            for text in ("随便选一个","你来选","你选一个吧","你帮我选一个","你决定","都行","任选一个"):
+                answer=phone.interpret(w.speech_names(text),options=field_choice.options(count),answering=True)
+                self.assertEqual(answer["action"],"submit",text)
+                self.assertEqual(field_choice.answer(answer["text"],count),0,text)
+                self.assertEqual(field_choice.answer(text,count),0,text)
+            for text in ("不是这个","我自己选一个","不用你选","别随便选一个","继续","取消",
+                         "你来选然后发给其他人","随便选一个文件","随便选一个，不要发"):
+                self.assertIsNone(field_choice.answer(text,count),text)
+        for text in ("我选这个","选这个吧","选择这个","就这个","就选这个"):
+            self.assertEqual(field_choice.answer(text,1),0)
+            self.assertIsNone(field_choice.answer(text,2))
 
 
 class FieldPath(unittest.IsolatedAsyncioTestCase):
