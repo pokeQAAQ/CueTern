@@ -1,5 +1,6 @@
 """Picture-only synthetic client. No real accounts, network or desktop input."""
 import asyncio
+from itertools import product
 import os
 from pathlib import Path
 import time
@@ -112,6 +113,35 @@ class Geometry(unittest.TestCase):
         self.assertFalse(fs.placeholder(rect,img,(31,20),hint))
 
 
+class NameColumns(unittest.IsolatedAsyncioTestCase):
+    """Only pixels from generated columns reach the local OCR helper."""
+    @unittest.skipUnless((Path(os.environ["WINDIR"])/"Fonts"/"msyh.ttc").is_file(),"Chinese font unavailable")
+    async def test_short_names_and_suffixes_in_two_themes(self):
+        native=locator.Native()
+        self.addAsyncCleanup(native.close)
+        for scale,dark,target,duplicate in product(
+                (.8,1,1.25,1.5),(False,True),("小秋","晨星","春日小组","星河读书群"),(False,True)):
+            with self.subTest(scale=scale,dark=dark,target=target,duplicate=duplicate):
+                def px(a):
+                    return round(a*scale)
+                fg,bg=("#f1f3f7","#212326") if dark else ("#151515","#f9f9f9")
+                img=Image.new("RGB",(px(340),px(270)),bg)
+                d=ImageDraw.Draw(img)
+                font=ImageFont.truetype(str(Path(os.environ["WINDIR"])/"Fonts"/"msyh.ttc"),px(21))
+                d.text((px(30),px(18)),"联系人",font=font,anchor="lt",fill=fg)
+                for k,ink in enumerate(("#256adc","#459752")):
+                    y=56+91*k
+                    d.rounded_rectangle((px(43),px(y),px(92),px(y+49)),radius=px(7),fill=ink)
+                    name=target if duplicate or k else target+"长"
+                    d.text((px(109),px(y+12)),name,font=font,anchor="lt",fill=fg)
+                pane=Word("",0,0,*img.size)
+                rows,marks,unknown=await fs.review_rows(native,((0,0),img),pane,target,lambda:True,{})
+                hits=fs.result_rows(target,rows,pane,marks)
+                self.assertEqual(len(hits),2 if duplicate else 1)
+                self.assertGreater(hits[-1].y,px(140))
+                self.assertFalse(unknown or fs.unresolved(rows,fs.exact(rows,target),hits,marks))
+
+
 class PaintedApp(unittest.IsolatedAsyncioTestCase):
     ui=harness.Pipeline.ui
 
@@ -146,6 +176,8 @@ class PaintedApp(unittest.IsolatedAsyncioTestCase):
         self.second_icon=False
         self.echoes=False
         self.icon="#256adc"
+        self.target="春日小组"
+        self.typed=False
         self.mismatch=False
         self.old=False
         self.no_caret=False
@@ -180,7 +212,7 @@ class PaintedApp(unittest.IsolatedAsyncioTestCase):
                 self.presses.append((e.x,e.y))
                 if e.y<82 and e.x<300:
                     pass
-                elif e.y<(280 if self.second_icon else 210) and e.x<290 and self.query=="春日小组":
+                elif e.y<(280 if self.second_icon else 210) and e.x<290 and self.query==self.target:
                     self.active=True
                 elif e.x>=326 and 480<e.y<619 and self.active:
                     self.editor_clicks+=1
@@ -260,11 +292,11 @@ class PaintedApp(unittest.IsolatedAsyncioTestCase):
             label(60,33,self.query or "搜索","#dddddd")
         if self.query and not self.active:
             label(36,84,"联系人")
-            label(115,134,"春日小组")
+            label(115,134,self.target)
             if self.second_icon:
-                label(115,225,"春日小组")
+                label(115,225,self.target)
         if self.active:
-            label(341,33,"春日小组")
+            label(341,33,self.target)
         label(1092,635,"发送",width=52)
         if self.draft:
             label(351,501,self.draft)
@@ -312,10 +344,41 @@ class PaintedApp(unittest.IsolatedAsyncioTestCase):
         for flag in ("choice_applied","query_check","body_read","history_match","draft_cleared"):
             self.assertEqual(j.decisions[flag],1)
 
+    async def test_two_character_names_and_typed_reply_with_real_ocr(self):
+        # At this scale a whole-column OCR pass may combine the first icon
+        # and name into a single unreadable glyph. Check both physical rows.
+        self.real_ocr()
+        self.typed=self.second_icon=True
+        self.target="小秋"
+        self.request="在云舟台给小秋发一个晚安"
+        j=await self.run_case()
+        self.assertEqual((j.dialog.status,len(j.options),j.decisions.get("result_hits")),("asked",2,2),j.decisions)
+        self.assertFalse(self.pressed or self.writes or j.spoken)
+        j=await self.run_case("随便选一个",j.dialog)
+        self.assertEqual((j.dialog.status,self.query,self.pressed),("done",self.target,1),j.decisions)
+        self.assertLess(self.presses[1][1],200)
+        self.assertEqual(j.decisions.get("choice_applied"),1)
+        self.assertEqual("".join(self.writes),"晚安")
+
+    async def test_cropped_name_must_be_complete_and_beside_its_own_icon(self):
+        self.second_icon=True
+        self.query=self.target
+        pane=Word("",8,70,330,480)
+        shot=((0,0),self.paint())
+        marks=fs.profile_marks(shot,pane)
+        rows=[Word(self.target,115,225,74,21)]
+        other=Word("春日小组长",115,134,96,21)
+        match=Word(self.target,115,134,74,21)
+        cases=[([match],1,0),([other],0,0),([],0,1),(rows,0,1),([Word(self.target,267,134,74,21)],0,1)]
+        for local,n,unknown in cases:
+            with self.subTest(local=local),patch.object(fs,"small_text",new=AsyncMock(return_value=local)):
+                extra,calls,unread=await fs.read_unmatched(None,shot,pane,self.target,rows,marks,lambda:True)
+                self.assertEqual((len(extra),calls,unread),(n,1,unknown))
+
     async def read(self,native,shot,box,hint,**kw):
         if hint=="搜索":
             return [Word("搜索",60,33,44,21)] if box.x<40 and box.y<65 else []
-        if hint=="春日小组":
+        if hint==self.target:
             if self.active:
                 return [Word("另一个人" if self.mismatch else hint,341,33,85,23)]
             if not self.query:
@@ -338,7 +401,13 @@ class PaintedApp(unittest.IsolatedAsyncioTestCase):
         return []
 
     async def run_case(self,text=None,dialog=None):
-        j=harness.make_job(text or self.request,dialog)
+        if self.typed:
+            dialog=dialog or w.Conversation()
+            msg=dict(id=len(dialog.requests)+1,call=0,live=True,spoken=False,text=text or self.request)
+            dialog.submit(msg)
+            j=w.Job(msg,dialog,harness.NS(panel=999,fixture=False,store=None))
+        else:
+            j=harness.make_job(text or self.request,dialog)
         j.bridge=None
         if self.recognize:
             j.dialog.draft_origin=int(time.time())-90

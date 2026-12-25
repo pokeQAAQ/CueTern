@@ -16,6 +16,10 @@ The separate in-memory `test_field_path` suite runs the worker, planner, control
 
 The generated-surface trial at base seed 8520 also passed eight cases and all 19 desktop targets. Median elapsed time was 11.15 seconds. The 40 Flash requests reported 55,467 tokens in total. Those numbers describe a separate online test with generated inputs.
 
+For short names, check two identical two-character labels beside distinct icons. Some OCR versions merge the top icon and label into one glyph. A focused read of the adjacent text must recover the omitted name, preserve row order and accept a typed answer. A longer label sharing the prefix, a clipped label and text on another row must never qualify.
+
+`test_field_surface.NameColumns` checks 64 generated columns across light and dark themes, four sizes, four synthetic names and two kinds of list. The test requires both rows when the names match. When the top name has one additional character, only the bottom row qualifies. These are fixture results for the installed OCR engine and font.
+
 ## Planning and completion checks
 
 Use the validation app directory produced by the test script. The editor check opens its own WPF form on the foreground desktop. The three online commands require a configured DeepSeek account and incur usage. They share generated task data and, for the desktop benchmark, generated screen images. The desktop input sink and research pages are in memory.

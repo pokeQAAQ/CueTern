@@ -84,6 +84,11 @@ _CHOICE=re.compile(r"哪(?:一|个|些|家|位|种|项|里|个位置)|选谁|还
 def asks_permission(text):
     """Separate requests for approval from questions that supply missing data."""
     head,*choices=re.split(r"[｜|]",text)
+    if choices and _CHOICE.search(head):
+        # A statement of uncertainty can precede a data question. Keep every
+        # option intact so an actual approval choice is still detected.
+        question=re.sub(r"(?:不|无法|尚未|还没)确定","没看清",head)
+        text="｜".join([question,*choices])
     if choices and any(key(s) in {"拒绝","否","取消","先不","不允许","不同意","暂不","停止"} for s in choices):
         if re.search("是否|允许|确认|继续|确定|批准|同意|拒绝|许可|要不要",text):
             return True

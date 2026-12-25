@@ -480,12 +480,8 @@ class Surface:
             path.end(job,"target")
         self.result_image=img
         native=job.locator.native
-        rows=await pixels.scan(native,shot,pane,a.item,color=True)
-        marks=pixels.profile_marks(shot,pane)
-        if len(pixels.exact(rows,a.item))>1 or not pixels.result_rows(a.item,rows,pane,marks):
-            rows+=await pixels.scan(native,shot,pane,a.item)
-        if len(pixels.exact(rows,a.item))>1 or not pixels.result_rows(a.item,rows,pane,marks):
-            rows+=list(pixels.words(await asyncio.to_thread(locator.local_read,img),(pane.x,pane.y)))
+        rows,marks,unknown=await pixels.review_rows(
+            native,shot,pane,a.item,lambda:self.current(job),job.decisions)
         if not self.current(job):
             path.end(job,"window")
         possible=pixels.exact(rows,a.item)
@@ -506,7 +502,7 @@ class Surface:
             path.end(job,"field_changed")
         anchors=[pixels.avatar(hit,marks) for hit in hits]
         keys=[pixels.row_key(shot,mark) for mark in anchors]
-        index=field_choice.resolve(path,job,"pixels",keys,uncertain=bool(unresolved),
+        index=field_choice.resolve(path,job,"pixels",keys,uncertain=bool(unresolved or unknown),
                                    bar=self.bar,area=self.area)
         self.result=hits[index]
         self.result_mark=anchors[index]

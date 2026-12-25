@@ -206,7 +206,10 @@ def profile_marks(shot,box):
             if (x<=box.w*.32 and 20<=h<=min(108,box.w*.36) and .75*h<=w<=1.33*h
                     and cv2.contourArea(contour)>.52*w*h):
                 shapes.append(Word("",box.x+x,box.y+y,w,h))
-    return unique(shapes)
+    marks=unique(shapes)
+    # A square glyph inside the name column can have a closed contour.
+    # When it already sits beside a larger icon it is not a second avatar.
+    return [m for m in marks if not any(o.h>=m.h*1.5 and beside(m,o) for o in marks)]
 
 
 def beside(el,mark):
@@ -260,6 +263,85 @@ def result_rows(target,rows,box,icons):
         if not prior or abs(el.point[1]-mark.point[1])<abs(prior.point[1]-mark.point[1]):
             grouped[mark]=el
     return sorted(grouped.values(),key=lambda e:(e.y,e.x))
+
+
+def complete_name(shot,pane,el,mark):
+    """Reject a label ending inside the name, even if OCR dropped the suffix."""
+    if not mark:
+        return True
+    import numpy as np
+    left=max(mark.x+mark.w+1,el.x-el.h)
+    right=min(pane.x+pane.w,el.x+el.w+el.h)
+    top=max(pane.y,el.y)
+    bottom=min(pane.y+pane.h,el.y+el.h)
+    if right<el.x+el.w+2 or bottom-top<5 or left>=right:
+        return False
+    band=Word("",left,top,pane.x+pane.w-left,bottom-top)
+    rgb=np.array(crop(shot,band).convert("RGB"),dtype=np.int16)
+    # Estimate the background over the full column, including the blank
+    # area to the right of a bold name. Only inspect adjacent strokes.
+    bg=np.median(rgb,axis=(0,1))
+    rgb=rgb[:,:right-left]
+    ink=np.abs(rgb-bg).max(axis=2)>28
+    # Sparse strokes at the edge can belong to the matched glyph. Look for
+    # an adjacent run extending materially past its outer edge on either side.
+    for side in (ink[:,:max(0,el.x-left)][:,::-1],ink[:,el.x+el.w-left:]):
+        yy,xx=np.where(side)
+        if (len(xx)>=max(6,el.h*.5) and xx.min()<=el.h*.38 and xx.max()>=max(4,el.h*.40)
+                and yy.max()-yy.min()>=el.h*.40):
+            return False
+    return True
+
+
+async def read_unmatched(native,shot,pane,target,rows,marks,active):
+    """A column OCR pass can merge an avatar with a short adjacent name.
+
+    Read only the text beside unaccounted icons. Keep the whole available
+    name column, so a prefix cannot become an exact match by cropping.
+    """
+    seen={avatar(hit,marks) for hit in result_rows(target,rows,pane,marks)}
+    extra=[]
+    checks=unknown=0
+    for mark in sorted(marks,key=lambda m:m.y):
+        if mark in seen:
+            continue
+        left=mark.x+mark.w+2
+        band=Word("",left,mark.y,pane.x+pane.w-left-1,mark.h)
+        if (band.w<32 or suggestion(band,rows)
+                or clean_box(crop(shot,band))):
+            continue
+        if checks>=9:
+            unknown+=1
+            continue
+        if not active():
+            break
+        checks+=1
+        labels=await small_text(native,shot,band,target)
+        readable=[el for el in labels if inside(band,el) and beside(el,mark)
+                  and el.x>=band.x and el.x+el.w<band.x+band.w-1
+                  and re.search(r"[\u3400-\u9fffA-Za-z0-9]",el.name)]
+        matches=[el for el in exact(readable,target) if not suggestion(el,rows+labels)
+                 and complete_name(shot,pane,el,mark)]
+        if matches:
+            extra.extend(matches)
+        elif not readable:
+            unknown+=1
+    return extra,checks,unknown
+
+
+async def review_rows(native,shot,pane,target,active,stats):
+    """Cross-check the column with independent evidence from each icon row."""
+    rows=await scan(native,shot,pane,target,color=True)
+    marks=profile_marks(shot,pane)
+    if len(exact(rows,target))>1 or not result_rows(target,rows,pane,marks):
+        rows+=await scan(native,shot,pane,target)
+    if len(exact(rows,target))>1 or not result_rows(target,rows,pane,marks):
+        raw=await asyncio.to_thread(locator.local_read,crop(shot,pane))
+        rows+=list(words(raw,(pane.x,pane.y)))
+    labels=[el for el in rows if not same(el.name,target) or complete_name(shot,pane,el,avatar(el,marks))]
+    extra,checks,unknown=await read_unmatched(native,shot,pane,target,labels,marks,active)
+    stats.update(row_crops=checks,recovered_rows=len(extra),unread_rows=unknown,short_labels=len(rows)-len(labels))
+    return labels+extra,marks,unknown
 
 
 def unresolved(rows,possible,hits,marks):

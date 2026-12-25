@@ -44,6 +44,7 @@ def diagnostic(row):
               "hint_empty","native_caret","blink","editor_blank","button_shape","divider_layout",
               "rechecked","draft_reused","linked_popup","pointer_moved","draft_cleared",
               "choice_count","choice_applied","unresolved_rows","ignored_rows","visual_handoff","unposted_refresh",
+              "row_crops","recovered_rows","unread_rows","short_labels",
               "focus_kind","query_check","header_checks","row_checks","ambiguous_rows","field_polls","search_rebound",
               "visible_clients","bubbles","bubble_text",
               "zooms","turns","choices","chosen","fallback","misses","done","steps","voice","pending"):

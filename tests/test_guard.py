@@ -204,10 +204,13 @@ class GuardTests(unittest.IsolatedAsyncioTestCase):
         for prompt in ("要关闭吗？输入「确认关闭」或「取消」。","这一步可能改变当前内容。输入「确认这一步」或「取消」。",
                        "请确认是否继续？｜继续｜取消","是否允许我操作？","要不要我点一下？","请你确认删除",
                        "Do you want me to continue?", "请手动点击按钮。","继续还是取消？","可以继续吗？",
-                       "请给出决定｜拒绝｜仅允许这一次","继续执行吗？","关闭吗？"):
+                       "请给出决定｜拒绝｜仅允许这一次","继续执行吗？","关闭吗？",
+                       "还不确定，继续还是取消？｜继续｜取消","无法确定，选哪个？｜确定｜取消"):
             self.assertTrue(worker.decisions.asks_permission(prompt),prompt)
         for prompt in ("选择哪个文件？｜春季｜夏季","请确认你想要哪一个？｜左边｜右边",
-                       "窗口里有两个关闭按钮，你指的是哪一个？","已确认结果。","已关闭。"):
+                       "窗口里有两个关闭按钮，你指的是哪一个？","已确认结果。","已关闭。",
+                       "其他结果还不确定。选这个，还是取消？｜选这个｜取消",
+                       "无法确定哪一个，选哪项？｜上面｜下面｜取消"):
             self.assertFalse(worker.decisions.asks_permission(prompt),prompt)
 
     def test_restore_does_not_revive_obsolete_action_challenges(self):

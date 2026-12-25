@@ -30,7 +30,7 @@ class Offer:
     def prompt(self):
         n=len(self.identities)
         if n==1:
-            msg="只核实到一个匹配项，另有同名文字。选这个，还是取消？"
+            msg="只核实到一个匹配项，其他结果还不确定。选这个，还是取消？"
         else:
             msg=f"有 {n} 个同名匹配项。按从上到下的顺序选第几个？也可以说「随便选一个」。"
         return "｜".join([msg,*self.options])
