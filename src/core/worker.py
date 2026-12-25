@@ -150,7 +150,7 @@ class PanelExecutor(Executor):
             self.owner.pinned_edit=None
             if pinned and pinned[0] is cmd:
                 editor=pinned[1]
-                if not focused or not editor.matches(self.owner,focused[0],cmd.args["text"]):
+                if not editor.matches(self.owner,focused[0] if focused else None,cmd.args["text"]):
                     editor.retire()
                     self.owner.edit_issue="field_changed"
                     self.owner.brain.observe_again("指定的编辑框已变动，正在重新查找。")
@@ -241,6 +241,12 @@ class PanelExecutor(Executor):
                 if result.error is None and result.injected and await handoff.observe(self.owner):
                     self.owner.progress("已看到当前对象下出现新内容",True)
                     self.owner.brain.feedback.append("已核实编辑区上方出现了这段原文，不要再次发送。")
+                elif (result.error is None and result.injected and handoff.surface
+                        and handoff.current(self.owner)):
+                    # The click is irrevocable. Allow just one hover and another
+                    # measurement if pointer feedback is obscuring the footer.
+                    handoff.surface.posted=True
+                    self.owner.progress("已点击一次，正在核对结果",True)
                 else:
                     self.owner.blocker="pending_effect"
                     self.owner.abort(*self.owner.partial())
@@ -305,6 +311,9 @@ class PanelExecutor(Executor):
                 # UIA read. The next worker may observe this write, never replay it.
                 self.owner.dialog.work.pending_write=field_proof.PendingWrite.start(editor)
             result=await super().execute(cmd, frame)
+        visual=getattr(getattr(self.owner,"field_path",None),"visual",None)
+        if (visual and visual.choice and cmd.verb=="click" and result.injected and result.error is None):
+            visual.clicked=visual.choice[1]
         if (self.live and cmd.verb=="type" and result.error and
                 any(e.kind=="unicode" for e in result.events)):
             # A takeover can be noticed only after a Unicode chunk was posted.
@@ -332,6 +341,8 @@ class PanelExecutor(Executor):
                             self.owner.brain.feedback.append("只可在同一对象下点击原文为发送的按钮一次，不用回车。")
                     else:
                         self.owner.edit_issue="input_sent"
+                        if visual and handoff and editor is visual.ticket:
+                            visual.remember_post(self.owner,editor,pending)
                         self.owner.save()
                         self.owner.brain.observe_again("已输入一次，但无法核实整个字段与原文一致。先看新画面检查位置、已有文字和焦点，不要重复输入或直接提交。")
                 elif result.error==STOPPED_BEFORE_SEND:
@@ -466,6 +477,8 @@ class PanelBrain(Brain):
                 if focused:
                     ticket=(await action.lookup(self.job,focused[0],cmd.args["text"]) if lookup
                             else await action.editor(self.job,focused[0]))
+                elif (visual:=getattr(getattr(self.job,"field_path",None),"visual",None)):
+                    ticket=await visual.issue(self.job,cmd.args["text"])
                 if not ticket:
                     self.observe_again("在此应用的空搜索框里仅输入对象原名，先找到并打开正确对象。" if lookup else
                                        "没有核实当前编辑对象和输入框，尚未输入正文。先核对正确的对象标题，避免重复。")
@@ -474,13 +487,18 @@ class PanelBrain(Brain):
                 self.job.pinned_edit=cmd,ticket
                 if decisions.only_score(assessed) or (not assessed.force and assessed.action=="confirm"
                           and assessed.reason=="the focused element is unknown"):
-                    name=focused[0].get("name") or "编辑框"
+                    name=(focused[0].get("name") if focused else "") or ("搜索框" if lookup else "编辑框")
                     assessed=await self.gate.assess(cmd,self.ring.newest(),"target: "+name,
                         targets=[dict(role="AXSearchField" if lookup else "field",title=name)],held=(),allow_fast=False)
             elif (action and cmd.verb=="click" and assessed.action!="deny" and not self.gate.held_keys()
                   and not self.gate.mouse_held() and self.job.locator.checked):
                 if await action.verify(self.job,cmd,self.job.locator.checked[2]):
                     action.button=cmd
+                else:
+                    visual=getattr(getattr(self.job,"field_path",None),"visual",None)
+                    if visual and visual.choice and visual.choice[1]=="submit":
+                        self.job.blocker="field_changed"
+                        return Verdict("deny","target changed")
             elif (entry.current and entry.permits(cmd) and assessed.action=="confirm" and
                     not assessed.force and assessed.reason=="the focused element is unknown"):
                 # The queued assessment ran before the earlier focus/type.
@@ -759,6 +777,9 @@ class PanelBrain(Brain):
                 self.observe_again("控件位置和画面暂时不一致，旧点击未执行。换入口或在新图中重新定位。")
             return assessment,None
         except Changed as exc:
+            visual=getattr(getattr(self.job,"field_path",None),"visual",None)
+            if visual:
+                visual.refresh_unposted(self.job)
             self.misses += 1
             if self.misses >= 2:
                 if flow:
@@ -838,7 +859,9 @@ class PanelBrain(Brain):
         self.denied_reason=""
         self.job.action_label = ""
         pending=getattr(getattr(self.job.dialog,"work",None),"pending_write",None)
-        if pending and not self._stopping() and cmd.verb not in {"note","inspect","wait","move"}:
+        visual=getattr(getattr(self.job,"field_path",None),"visual",None)
+        if (pending and not self._stopping() and cmd.verb not in {"note","inspect","wait","move"}
+                and not (visual and visual.allow_refocus(self.job,cmd))):
             # The prior batch did not settle. Re-read the original editor,
             # even if the model has reformatted the command or changed its mind.
             if not await self.job.recover_write():
@@ -1040,6 +1063,11 @@ class GuardedInput(WindowsBackend):
             if self.job.inside(pos):
                 self.job.abort("paused", "目标被悬浮窗挡住，请拖开窗口后继续。")
                 raise RuntimeError("panel in the way")
+            visual=getattr(getattr(self.job,"field_path",None),"visual",None)
+            if (visual and visual.choice and event.kind=="mouse_down" and
+                    not decisions.owns_point(self.job,self.job.app_window,pos,decisions.root_at(pos))):
+                self.job.abort("partial","应用内目标已变化，未继续点击。")
+                raise RuntimeError("destination changed")
         self.in_text = event.kind=="unicode"
         self.typing = self.expected_target if self.in_text else None
         super().post(event)
@@ -1439,6 +1467,23 @@ class Job:
                 self.app_window,self.opened=view.hwnd,view.app
                 if view.current(self):
                     self.progress("正在核实上次操作的结果")
+                    if view.surface:
+                        # A fresh worker has no live ring for the old visual
+                        # ticket. Inspect visible pixels without opening a
+                        # window, posting input or invoking a model.
+                        import field_receipt
+                        try:
+                            status,text=await asyncio.wait_for(field_receipt.inspect_visible(
+                                view.app,self.dialog.snapshot(),self.panel,self.decisions,
+                                expected_hwnd=view.hwnd),12)
+                        except Exception:
+                            return "partial",field_receipt.NOT_FOUND
+                        if status=="done" and view.current(self):
+                            self.dialog.work.effect="observed"
+                            self.dialog.work.effect_view=None
+                            self.save()
+                            return status,text
+                        return "partial",field_receipt.NOT_FOUND
                     self.locator=SimpleNamespace(native=Native())
                     try:
                         if await view.observe(self):
@@ -1713,6 +1758,8 @@ class Job:
                 monitor.stop()
             tasks.close()
             self.dialog.remember(self.brain)
+            if self.field_path and self.field_path.visual:
+                self.field_path.visual.release()
             if self.locator:
                 await self.locator.native.close()
 
@@ -1813,6 +1860,8 @@ async def serve(args):
     dialog, job, finished = Conversation(), None, None
     voice = stop_voice = voice_id = voice_stream = None
     probe = None
+    review_task=None
+    review_id=None
     point=None
     phone = None
     phone_live = False
@@ -1820,6 +1869,8 @@ async def serve(args):
     def on_phone(line,stage,turn,fields):
         if line is not phone:
             return
+        if stage in {"escape","error","start","reconnecting"} and review_task and not review_task.done():
+            review_task.cancel()
         if stage in {"escape","error","start","reconnecting"} and job and job.task and not job.task.done():
             job.interrupt_source=job.interrupt_source or {"escape":"escape","start":"speech"}.get(stage,"audio")
             job.abort("stopped" if stage=="escape" else "paused",
@@ -1909,6 +1960,12 @@ async def serve(args):
         while True:
             msg = await queue.get()
             op = msg["op"]
+            if review_task and (op in {"run","clear","quit","restore","mic","reply","call_end"}
+                    or (op in {"stop","pause"} and msg.get("id")==review_id)):
+                if not review_task.done():
+                    review_task.cancel()
+                await asyncio.gather(review_task,return_exceptions=True)
+                review_task=review_id=None
             if probe and op in {"mic_check","cancel_check","mic","reply","run","stop","clear","quit","restore","call_start"}:
                 probe.cancel()
                 await asyncio.gather(probe,return_exceptions=True)
@@ -2086,6 +2143,18 @@ async def serve(args):
                     await finished
                 send("end",msg["id"],status="stopped",text="未发送疑似密钥，请在设置中填写。")
                 continue
+            if op=="run" and not args.fixture and re.search("发送结果",str(msg.get("text",""))):
+                import field_receipt
+                review=field_receipt.ASK.fullmatch(str(msg.get("text","")).strip())
+                if review:
+                    if job and job.task and not job.task.done():
+                        send("end",msg["id"],status="paused",text="当前任务还在进行，尚未核对。",options=[])
+                        continue
+                    review_id=msg["id"]
+                    review_task=asyncio.create_task(field_receipt.review(
+                        review[1].strip(),review_id,args.store,args.panel,send))
+                    await asyncio.sleep(0)
+                    continue
             if op=="stop" and not job and dialog.status=="asked":
                 dialog.complete("stopped","")
                 continue
@@ -2114,6 +2183,12 @@ async def serve(args):
                 job = None
             if op == "quit":
                 break
+            if op=="run" and msg.get("text") and msg.get("spoken"):
+                msg["text"]=speech_names(msg["text"])
+            draft_origin=0
+            if op=="run" and msg.get("live") and not msg.get("pin") and not dialog.restored:
+                snapshot=dialog.snapshot() if dialog.requests else saved
+                draft_origin=field_action.check_interrupted(snapshot,msg.get("text"))
             if op == "clear" or msg.get("fresh"):
                 dialog = Conversation()
                 saved = None
@@ -2129,11 +2204,10 @@ async def serve(args):
             if msg.get("call") and msg.get("spoken") and phone and phone.lead_turn==msg.get("turn"):
                 msg["_ticket"]=phone.pending
                 phone.pending=None
-            if msg.get("text"):
-                msg["text"]=speech_names(msg["text"]) if msg.get("spoken") else msg["text"]
             msg["point"] = point if msg.get("pin") else None
             point=None
             dialog.submit(msg)
+            dialog.draft_origin=draft_origin if dialog.work.mode=="new" else 0
             if not dialog.requests:
                 send("end", msg["id"], status="error", text="请先输入任务。")
                 continue
@@ -2156,6 +2230,9 @@ async def serve(args):
             job.cancel_handoff()
         if phone:
             await phone.close()
+        if review_task:
+            review_task.cancel()
+            await asyncio.gather(review_task,return_exceptions=True)
         if probe:
             probe.cancel()
             await asyncio.gather(probe,return_exceptions=True)

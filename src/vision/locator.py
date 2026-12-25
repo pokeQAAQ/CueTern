@@ -82,6 +82,13 @@ def field_match(el,kind):
     return not address and bool(re.search(r"搜索|查找|search|findbox|findtext|findinpage",name+" "+aid))
 
 
+def owns_point(job,window,point,actual):
+    visual=getattr(getattr(job,"field_path",None),"visual",None)
+    if visual and visual.popup and visual.choice and visual.choice[1]=="result":
+        return visual.owns_popup(job,window,actual,point)
+    return bool(window and window==actual)
+
+
 def root_at(point):
     try:
         hwnd=win32gui.WindowFromPoint(point)
@@ -623,14 +630,20 @@ class Locator:
         changed=False
         if self.job.live:
             if not getattr(self.job,"demo",False) and (not self.last_window
-                    or self.last_window==getattr(self.job,"panel",0) or root_at(point)!=self.last_window):
+                    or self.last_window==getattr(self.job,"panel",0) or
+                    not owns_point(self.job,self.last_window,point,root_at(point))):
                 raise Changed("目标不在当前前台窗口，正在重新定位。")
             shot=Image.open(io.BytesIO(frame.jpeg))
             changed=_frame_changed(shot,img,area)
         ox,oy=origin[0]+area[0],origin[1]+area[1]
         items=await self.native.ask(dict(op="point",x=x,y=y))
+        visual=getattr(getattr(self.job,"field_path",None),"visual",None)
         editor=getattr(getattr(self.job,"field_path",None),"bound_editor",None)
         hit=native_match(items,point,label,bound_editor=editor)
+        if visual and visual.choice:
+            if _conflicts(items,point,label):
+                raise Protected("目标和可见控件不一致。")
+            hit=visual.hit(self.job,frame,label,point)
         if editor is not None and not hit:
             raise Changed("编辑框身份已变化，正在重新核实。")
         repaired=bool(label and label==getattr(self.job,"repaired_target",""))
@@ -698,7 +711,7 @@ class Locator:
         self._size=img.size
         if self.last_window:
             if (self.last_window!=win32gui.GetForegroundWindow()
-                    or any(root_at(pos)!=self.last_window or self.job.inside(pos)
+                    or any(not owns_point(self.job,self.last_window,pos,root_at(pos)) or self.job.inside(pos)
                            for pos in {self.last_point,self._posted,hit.caption} if pos)):
                 raise Changed("前台窗口已改变，正在重新定位。")
             self.bound=self.last_window
@@ -737,7 +750,7 @@ class Locator:
             return False
         area,patch,hit=self.checked
         if self.bound and (win32gui.GetForegroundWindow()!=self.bound
-                or any(root_at(pos)!=self.bound or self.job.inside(pos)
+                or any(not owns_point(self.job,self.bound,pos,root_at(pos)) or self.job.inside(pos)
                        for pos in {(hit.x,hit.y),self._posted,getattr(hit,"caption",None)} if pos)):
             return False
         image=self.screen.latest

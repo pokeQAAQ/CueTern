@@ -66,6 +66,23 @@ class Contract(IsolatedAsyncioTestCase):
                     "在JK给小云发送「付款」","在JK给小云发送 https://example.org","把「在JK给小云发送早上好」打出来"):
             self.assertIsNone(fa.literal(raw,"JK"),raw)
 
+    def test_media_nouns_in_explicit_names_are_not_attachments(self):
+        for name in ("文件传输助手","文件归档小组","图片工作室","附件审查团队"):
+            self.assertEqual(fa.literal("打开云舟台给"+name+"发个你好","云舟台"),(name,"你好"))
+            self.assertIsNone(fa.literal("打开云舟台给"+name+"发个文件","云舟台"))
+        self.assertEqual(fa.literal("打开云舟台，然后给文件传输助手发个早安","云舟台"),("文件传输助手","早安"))
+        self.assertIsNone(fa.literal("打开云舟台给春日小组发个早安","云舟"))
+        for phrase in ("给文件发个你好","给图片发个你好","给小组发个附件","给文件夹发个你好",
+                       "给文件传输助手发个图片","给文件传输助手发个你好然后发个文件","把文件上传给小组发个你好"):
+            self.assertIsNone(fa.literal("打开云舟台"+phrase,"云舟台"),phrase)
+
+    def test_spoken_names_do_not_change_the_dictated_message(self):
+        for body in ("早安！","明天见。","Ａ  乙，B","艾吉浏览器"):
+            raw="打开云舟台，给春日小组发个「"+body+"」"
+            spoken=w.speech_names(raw)
+            self.assertEqual(fa.literal(spoken,"云舟台"),("春日小组",body))
+            self.assertEqual(w.speech_names(spoken),spoken)
+
     async def test_revision_only_while_original_live_window_was_bound_and_no_write(self):
         flow=self.job.dialog.work
         for denial in ("发给新同学","发票怎么办","转发给他","发文件","发送照片","发给别人","重新发送弟弟",
@@ -235,6 +252,23 @@ class Contract(IsolatedAsyncioTestCase):
         self.job.dialog.complete("done","已完成")
         resume=make_job("继续",self.job.dialog)
         self.assertEqual((await resume.work())[0],"done")
+
+    async def test_continue_on_drawn_view_observes_only_original_window_once(self):
+        import field_receipt
+        self.action.receipt=await self.action.editor(self.job,self.editor)
+        self.action.surface=object()
+        self.action.consume(self.job)
+        self.job.dialog.complete("partial","没有看清界面")
+        resume=make_job("继续",self.job.dialog)
+        with (patch.object(w,"make_backend",side_effect=AssertionError("no actions")),
+              patch.object(field_receipt,"inspect_visible",new=AsyncMock(
+                  return_value=("done",field_receipt.FOUND))) as check):
+            self.assertEqual(await resume.work(),("done",field_receipt.FOUND))
+            self.assertEqual(check.await_args.kwargs["expected_hwnd"],730)
+            self.assertEqual(self.job.dialog.work.effect,"observed")
+            self.job.dialog.complete("done","核对成功")
+            self.assertEqual((await make_job("继续",self.job.dialog).work())[0],"done")
+            check.assert_awaited_once()
 
     async def test_no_restore_mode_or_headerless_action(self):
         self.job.dialog.restored=True

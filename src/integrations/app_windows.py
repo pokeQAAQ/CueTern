@@ -280,6 +280,31 @@ def windows(app:str)->list[int]:
     return [h for h,path in _visible() if _identity(path,name)]
 
 
+def work_window(job,app,found):
+    """A small same-title utility window can out-rank a minimized workspace."""
+    first=found[0]
+    if len(found)<2 or job.dialog.work.mode!="new":
+        return first
+    from field_action import literal
+    if not literal(job.dialog.work.utterance,app):
+        return first
+    try:
+        if not all(_name(win32gui.GetWindowText(h))==_name(app) for h in found):
+            return first
+        candidates=[]
+        for h in found:
+            l,t,r,b=win32gui.GetWindowPlacement(h)[-1] if win32gui.IsIconic(h) else win32gui.GetWindowRect(h)
+            candidates.append(((r-l)*(b-t),r-l,b-t,h))
+        candidates.sort(reverse=True)
+        area,w,h,main=candidates[0]
+        if (w>=480 and h>=300 and w>=1.15*h and area>2*candidates[1][0]
+                and all(width<=height*1.04 for _,width,height,_ in candidates[1:])):
+            return main
+    except (OSError,ValueError,win32gui.error):
+        pass
+    return first
+
+
 def open_only(source,app):
     return bool(app and re.fullmatch(
         r"(?:麻烦你?|帮我|请|你|给我|先|现在|直接)*(?:启动|切到|打开|切换到|进入|调出)\s*"+
@@ -525,7 +550,7 @@ async def ensure(job,app:str)->int:
                 can_start=False
                 if len({launch.identity(h) for h in found})!=1:
                     return 0
-                hwnd=found[0]
+                hwnd=work_window(job,app,found)
                 if not matches(hwnd,app):
                     return 0
                 if hwnd==win32gui.GetForegroundWindow() and not win32gui.IsIconic(hwnd):

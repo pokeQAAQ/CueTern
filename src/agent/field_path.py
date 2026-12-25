@@ -51,6 +51,7 @@ class FieldPath:
         self.resolved=False
         self.bound_editor=None
         self.plain_search=None
+        self.visual=None
 
     def search_fields(self,job,editors):
         self.plain_search=None
@@ -86,6 +87,8 @@ class FieldPath:
         if not self.action.current(job):
             self.end(job,"window")
         rows=await job.locator.native.ask(dict(op="find",hwnd=self.action.hwnd,**params))
+        if getattr(job.locator.native,"available",None) is False:
+            job.decisions["uia_misses"]=job.decisions.get("uia_misses",0)+1
         if not self.action.current(job):
             self.end(job,"window")
         if len(rows)>=48:
@@ -124,15 +127,31 @@ class FieldPath:
 
     async def next_step(self,job,frame,space):
         self.bound_editor=None
+        if self.visual:
+            self.visual.choice=None
         a=self.action
         flow=job.dialog.work
+        if self.visual and not job.skips and not job.kill.stopped:
+            if (flow.effect=="issued" and flow.effect_view is a and self.visual.posted
+                    and a.surface is self.visual and a.current(job)):
+                if move:=self.visual.move_aside(job,frame,space,"after_send"):
+                    return move
+                self.visual.posted=False
+                await asyncio.sleep(.24)
+                await a.observe(job)
+            elif flow.pending_write and self.visual.rechecking(job):
+                return await self.visual.resume_draft(job,frame,space)
         if flow.effect=="observed":
             self.progress(job,"observed","已核实操作结果",4)
             return 'done "已在指定对象下看到新内容。"\n'
+        if self.visual and (flow.effect or flow.pending_write or job.skips):
+            self.end(job,"pending_effect" if flow.effect else "input_pending" if flow.pending_write else "field_changed")
         if flow.effect or job.kill.stopped or flow.pending_write or job.skips:
             return None
         if not a.current(job):
             self.end(job,"window")
+        if self.visual and self.visual.clicked:
+            return await self.visual.next_step(job,frame,space)
         if a.receipt:
             header,existing=await a.visible(job)
             if not header or existing:
@@ -143,6 +162,7 @@ class FieldPath:
             buttons=await self.rows(job,names=["发送","Send"],edit=False)
             buttons=[el for el in buttons if field_action.send_button(el) and el["pid"]==a.receipt.pid and
                      a.near_editor(*center(el))]
+            job.decisions["submit_buttons"]=len(buttons)
             if len(buttons)==1:
                 picked=self.pick(job,frame,space,buttons[0],buttons[0]["name"],"submit")
                 if picked:
@@ -155,7 +175,14 @@ class FieldPath:
         editors=await self.rows(job,edit=True,names=[],fields=True)
         search=self.search_fields(job,editors)
         candidates=[el for el in editors if field_proof.ordinary(el)]
+        job.decisions.update(edits=len(editors),search_edits=len(search),ordinary_edits=len(candidates))
         if not (search or candidates or self.search):
+            if (not editors and (not self.used or self.visual) and not flow.last_write and not flow.rejoining
+                    and getattr(job.locator.native,"available",None) is True):
+                import field_surface
+                if not self.visual:
+                    self.visual=field_surface.Surface(self)
+                return await self.visual.next_step(job,frame,space)
             return None
         focused=await job.locator.native.ask(dict(op="focus",x=0,y=0))
         focus=focused[0] if focused else {}
@@ -169,6 +196,7 @@ class FieldPath:
                 header,already=await a.visible(job,el)
                 if header:
                     matches.append((el,already))
+            job.decisions["headings"]=len(matches)
             if len(matches)==1 and len(candidates)<=5:
                 el,existing=matches[0]
                 if existing:
@@ -222,6 +250,7 @@ class FieldPath:
             hits=[el for el in found if el.get("name")==a.item and
                   el.get("role") in {"Button","ListItem","TreeItem","MenuItem"} and
                   el["pid"]==self.search["pid"]]
+            job.decisions["exact_rows"]=len(hits)
             if len(hits)>1:
                 self.end(job,"duplicate_target")
             if hits:

@@ -38,6 +38,12 @@ def diagnostic(row):
             result[k]=row[k]
     for k in ("ms","calls","inputs","outputs","reasoning","thoughts","searches","fetches","unknown",
               "missing_labels","repairs","local_steps",
+              "edits","search_edits","ordinary_edits","exact_rows","headings","submit_buttons","uia_misses",
+              "vision_reads","visual_search","visual_auth","result_hits","row_link","reused_query",
+              "query_read","body_read","title_read","history_match","issue_count","focus_lost",
+              "hint_empty","native_caret","blink","editor_blank","button_shape","divider_layout",
+              "rechecked","draft_reused","linked_popup","pointer_moved","draft_cleared",
+              "visible_clients","bubbles","bubble_text",
               "zooms","turns","choices","chosen","fallback","misses","done","steps","voice","pending"):
         n=row.get(k)
         if type(n) is int and 0<=n<2**31:
@@ -113,6 +119,7 @@ class Conversation:
         self.recent = []
         self.meter = Meter()
         self.diagnostics=[]
+        self.draft_origin=0
         # Only a recently opened and verified live window can supply the app
         # for a follow-up command. This handle is never restored from disk.
         self.foreground_app=None
@@ -257,7 +264,9 @@ class Conversation:
                     diagnostics=[diagnostic(r) for r in self.diagnostics[-12:]],
                     working_goal=clean(self.work.goal,4000),spoken_goal=self.spoken,
                     unverified_input=bool(self.work.pending_write),
-                    effect=self.work.effect,
+                    draft_origin=self.draft_origin if not self.work.effect else 0,
+                    effect=self.work.effect,effect_app=clean(self.work.effect_app,64) if self.work.effect else "",
+                    effect_time=self.work.effect_time if self.work.effect else 0,
                     sequence=seq.index if seq else None,pending_input=bool(seq and seq.awaiting_field))
 
     @classmethod
@@ -288,6 +297,12 @@ class Conversation:
         dialog.work.restore(dialog,obj)
         if obj.get("effect") in {"issued","observed"}:
             dialog.work.effect=obj["effect"]
+            app=obj.get("effect_app")
+            if isinstance(app,str):
+                dialog.work.effect_app=clean(app,64)
+            stamp=obj.get("effect_time",obj.get("timestamp"))
+            if type(stamp) is int:
+                dialog.work.effect_time=stamp
         dialog.caption=caption(dialog.work.goal)
         dialog.restored = True
         return dialog
@@ -301,7 +316,17 @@ class Checkpoint:
     def write(self, dialog):
         if not dialog.requests:
             return
-        data = json.dumps(dialog.snapshot(), ensure_ascii=False).encode("utf8")
+        self._write_snapshot(dialog.snapshot())
+
+    def receipt(self,original,result):
+        # An observation can never replace the original task or its send latch.
+        current=self.read()
+        if current and current==original and current.get("effect") in {"issued","observed"}:
+            current["receipt"]=diagnostic(result)
+            self._write_snapshot(current)
+
+    def _write_snapshot(self,snapshot):
+        data = json.dumps(snapshot, ensure_ascii=False).encode("utf8")
         encrypted = win32crypt.CryptProtectData(data,"CueTern checkpoint",None,None,None,1)
         temp = self.path.with_suffix(".writing")
         temp.write_bytes(encrypted)

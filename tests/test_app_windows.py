@@ -19,6 +19,21 @@ def job(text="打开 Sample，查看列表",mode="new"):
 
 
 class AppIdentity(unittest.TestCase):
+    def test_shallow_popup_does_not_hide_the_minimized_work_window(self):
+        g=apps.win32gui
+        j=job("打开云舟台给春日小组发一个晚安")
+        with (patch.object(g,"GetWindowText",return_value="云舟台") as title,
+              patch.object(g,"IsIconic",side_effect=lambda h:h==22),
+              patch.object(g,"GetWindowRect",return_value=(0,0,311,442)) as rect,
+              patch.object(g,"GetWindowPlacement",return_value=((0,0,1030,690),))):
+            self.assertEqual(apps.work_window(j,"云舟台",[11,22]),22)
+            self.assertEqual(apps.work_window(job("打开云舟台"),"云舟台",[11,22]),11)
+            rect.return_value=(0,0,870,545)
+            self.assertEqual(apps.work_window(j,"云舟台",[11,22]),11)
+            rect.return_value=(0,0,311,442)
+            title.side_effect=lambda h:"云舟台" if h==11 else "其他账号"
+            self.assertEqual(apps.work_window(j,"云舟台",[11,22]),11)
+
     def test_registry_values_are_paths_not_commands(self):
         self.assertEqual(apps._file('"'+str(FILE)+'",-1',icon=True),FILE)
         for value in (r"relative.exe",r"\\server\share\app.exe",r"C:\Test\..\App.exe",

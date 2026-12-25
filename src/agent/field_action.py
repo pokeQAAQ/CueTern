@@ -27,10 +27,11 @@ _SINGLE=re.compile(r"(?:里面|中|里|的|上)?(?:给|向|在|到|打开|找到
                    r"(?P<verb>发送|发一?[条个句段])(?:一?[条个句段])?(?:消息|文字|文本)?\s*[:：]?\s*(?P<body>.+)")
 _UNCLEAR=re.compile(r"(?:如果|假如|之前|是否|怎么|如何|请问|等我|需不需要|不要|别发|别给|停止|取消|不发|不准|"
                     r"不给|没让|没叫|不用|给谁|当前|这个|那个|第[一二三四五六七八九十\d]|所有|群发|每个|"
-                    r"转发|转账|上传|文件|图片|附件|支付|账号|付款|命令|脚本|删除|群公告|订阅|购买|登录|"
+                    r"转发|转账|上传|支付|账号|付款|命令|脚本|删除|群公告|订阅|购买|登录|"
                     r"发给|订单|授权|充值|安装|卸载|再发|重新|还是|或者|然后|同时|分别|[?？|\\\r\n])")
 _CHAIN=re.compile(r"[,，;；、]|(?:记得|然后|接着|顺便|说完|并且|再(?:发|找|点击|帮|打开)|发完|发出去|确认一下|别|不用|不要|先不|可以吗|好吗)")
 _BUTTON={"发送","send"}
+_MEDIA=re.compile(r"文件|图片|附件")
 _SEND_ID=re.compile(r"send(?:message)?(?:button|btn)?|btnsend|发送",re.I)
 
 
@@ -40,6 +41,30 @@ def send_button(el):
 
 
 STEPS=("在应用内找到指定对象","核实当前对象和输入框","写入并核对原文","触发一次并核实结果")
+
+
+def check_interrupted(snapshot,text):
+    """Veto a second insert on an identical, freshly supplied instruction.
+
+    Saved data cannot initiate an action or supply a destination or body.
+    Only a fresh command and a full live readback can be considered.
+    """
+    if (not isinstance(text,str) or not text or not isinstance(snapshot,dict) or snapshot.get("effect") or
+            snapshot.get("live") is not True or snapshot.get("status") not in {"error","partial"} or
+            snapshot.get("working_goal")!=text or not isinstance(snapshot.get("requests"),list)
+            or snapshot["requests"][-1:]!=[text]):
+        return 0
+    when=snapshot.get("draft_origin") or snapshot.get("timestamp")
+    if type(when) is not int or not 0<=time.time()-when<=900:
+        return 0
+    events=snapshot.get("diagnostics")
+    last=events[-1] if events and isinstance(events,list) else None
+    if (snapshot.get("draft_origin") or
+            snapshot.get("unverified_input") and isinstance(last,dict) and last.get("phase")=="body"
+            and last.get("editor_blank")==1 and last.get("title_read")==1
+            and last.get("pending")==1 and last.get("issue_count")==2):
+        return when
+    return 0
 
 
 def outline(app):
@@ -113,6 +138,15 @@ def literal(source,app):
     item=m["item"]
     if item.startswith(("「","『","“")):
         item=item[1:-1]
+    elif "给" in item:
+        # A second addressee marker can be the tail of a longer application
+        # name. Never interpret that tail as part of an unquoted destination.
+        return None
+    # Media nouns belong to the object when a speaker names a destination,
+    # e.g. a file-transfer assistant. Never reinterpret an attachment as text.
+    if (_MEDIA.search(item) and (not re.fullmatch(r"(?:里面|中|里|的|上)?(?:给|向)\s*",m.string[:m.start("item")])
+            or not re.search(r"(?:助手|小组|群|团队|中心|工作室|工作组|服务台|办公室|讨论组)$",item))):
+        return None
     if (item.strip()!=item or _UNCLEAR.search(item) or risky(item) or
             re.search(r"^(?:他|她|它|大家|你们|他们|朋友|同事|群里|某人|联系人|某个|最近的人)$|和|与|以及|还有",item)):
         return None
@@ -122,7 +156,7 @@ def literal(source,app):
         body=next(part for part in quoted.groups() if part)
     elif _CHAIN.search(body) or re.search(r'[「」『』“”"‘’]',body):
         return None
-    if (not body.strip() or len(body)>60 or body==item or goal.PRIVATE.search(body)
+    if (not body.strip() or len(body)>60 or body==item or goal.PRIVATE.search(body) or _MEDIA.search(body)
             or risky(body) or any(ord(c)<32 for c in body) or "\u200b" in body):
         return None
     return item,body
@@ -150,7 +184,7 @@ def revision(flow,utterance):
         return ""
     body=m[1]
     if (body.startswith(("给","个","一下","到","他","她","它","群","来","票","现","布","邮件","图片","文件","照片","送","出去"))
-            or _UNCLEAR.search(utterance) or _CHAIN.search(body) or re.search("通知|改成|原来|刚才|之前|别人|对象|继续",body)):
+            or _UNCLEAR.search(utterance) or _MEDIA.search(utterance) or _CHAIN.search(body) or re.search("通知|改成|原来|刚才|之前|别人|对象|继续",body)):
         return ""
     original=_sentence(flow.goal,app)
     start=flow.goal.partition(app)[0]+app+" "+original.string[:original.start("verb")]
@@ -175,6 +209,7 @@ class FieldAction:
     receipt:object=None
     button:object=None
     pending:tuple=()
+    surface:object=None
 
     @classmethod
     def bind(cls,job):
@@ -237,6 +272,8 @@ class FieldAction:
     async def visible(self,job,editor=None):
         if not self.current(job):
             return False,False
+        if self.surface:
+            return await self.surface.visible(job)
         rows=await job.locator.native.ask(dict(op="find",hwnd=self.hwnd,edit=False,
                     proof=True,body=self.body,names=[self.item,self.body]))
         if not self.current(job) or not rows or len(rows)>=48:
@@ -298,10 +335,13 @@ class FieldAction:
         data=hit.element or {}
         if (not self.receipt or job.skips or job.dialog.work.effect or not self.current(job)
                 or cmd.verb!="click" or cmd.args.get("button","left")!="left" or cmd.args.get("count",1)!=1
-                or hit.role!="Button" or hit.method not in {"控件","窗口控件"}
+                or hit.role!="Button"
                 or job.locator.bound!=self.hwnd or hit.label.casefold() not in _BUTTON
-                or not same(data,hit.label) or data.get("pid")!=self.receipt.pid
-                or not job.locator.verify() or root_at((hit.x,hit.y))!=self.hwnd
+                or not job.locator.verify() or root_at((hit.x,hit.y))!=self.hwnd):
+            return False
+        if self.surface:
+            return self.surface.eligible(job,hit)
+        if (hit.method not in {"控件","窗口控件"} or not same(data,hit.label) or data.get("pid")!=self.receipt.pid
                 or not send_button(data)):
             return False
         return self.near_editor(hit.x,hit.y)
@@ -326,6 +366,8 @@ class FieldAction:
     def consume(self,job):
         # Persist at-most-once intent before control can leave this process.
         job.dialog.work.effect="issued"
+        job.dialog.work.effect_app=self.app
+        job.dialog.work.effect_time=int(time.time())
         job.dialog.work.field_session=None
         job.dialog.work.effect_view=self
         self.button=None

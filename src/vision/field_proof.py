@@ -141,6 +141,9 @@ async def after(job,ticket:Ticket|None,*,empty=False)->bool|None:
     replays an input, changes focus or submits anything.
     """
     if not isinstance(ticket,Ticket):
+        visual=getattr(getattr(job,"field_path",None),"visual",None)
+        if visual and ticket and ticket is visual.ticket:
+            return await ticket.check(job,empty)
         return None
     def current():
         return (ticket._job==id(job) and time.monotonic()<ticket._expires

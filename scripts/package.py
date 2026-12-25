@@ -10,7 +10,7 @@ BASE=Path(__file__).resolve().parents[1]
 MODULES={
     "core":"worker service dialog flow pace outcomes",
     "voice":"duplex phone live_asr speech voicegate steer proofread microphone speaker",
-    "vision":"locator cooperate field_proof",
+    "vision":"locator cooperate field_proof field_surface field_pixels field_layout field_receipt",
     "agent":"economy guidance surface deliberation research tactics intents goal intent_plan field_action field_path pilot decisions native_tasks sequence motion desktop_scroll desktop_trail web_plan web_intent web_tasks web_agent web_evidence mine_solver search_entry",
     "integrations":"mumu launch app_windows gpu guides noca_bridge noca_host web_session web_pages web_view mine_web skirmish battlefield",
 }

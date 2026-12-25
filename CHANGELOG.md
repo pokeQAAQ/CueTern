@@ -1,5 +1,13 @@
 # Changelog
 
+## 0.5.3 · Reading custom chat windows
+
+- Resolve an explicit single recipient even when their name contains a media noun. Keep attachments, group broadcasts and ambiguous addressees out of the literal-message path.
+- Use local recognition on supported painted search fields, result lists, headings, editors and buttons. Distinguish a main workspace from a smaller same-title utility.
+- Read an interrupted draft in place. A cursor highlight or an anchored suggestion list can be moved out of the way without typing the message again.
+- Check a new outgoing bubble and a cleared editor after submission. A separate read-only result check can be interrupted by voice and never replays an action.
+- Exercise rendering, matching, interruptions, competing windows, failed sends and stale results with invented conversations.
+
 ## 0.5.2 · App lookup and voice follow-ups
 
 - Keep the application, destination and short message separate. A local route checks a unique result, the active heading, a clean editor and the exact text before a single button action. It checks for new visible content afterwards.

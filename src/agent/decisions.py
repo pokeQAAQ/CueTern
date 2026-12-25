@@ -5,7 +5,7 @@ import re
 from freefall.decide.local import risky
 import win32gui
 import launch,mumu
-from locator import RISKY,root_at
+from locator import RISKY,root_at,owns_point
 from steer import key
 
 # The title screen in MuMu is often a single canvas with no child UIA buttons.
@@ -143,7 +143,7 @@ def grounded(job):
     hit=loc.checked[2]
     target=loc.last_window
     if (target==job.panel or target!=win32gui.GetForegroundWindow()
-            or root_at((hit.x,hit.y))!=target or not loc.verify()):
+            or not owns_point(job,target,(hit.x,hit.y),root_at((hit.x,hit.y))) or not loc.verify()):
         return None
     data=hit.element or {}
     if data.get("secure") or data.get("enabled") is False:
@@ -218,6 +218,12 @@ def click_allowed(job,cmd,v):
     if _AMBIGUOUS.fullmatch(name):
         return bool(single and key(request(job)) in ("点击"+name,"点"+name,"按"+name)
                     and hit.method!="局部复核")
+    if hit.method=="本机布局":
+        visual=getattr(getattr(job,"field_path",None),"visual",None)
+        return bool(single and visual and visual.choice in (("消息输入框","editor",visual.editor),
+                                                            ("消息输入框","reveal",visual.editor))
+                    and hit.role=="Edit" and hit.label=="消息输入框" and (hit.x,hit.y)==visual.editor.point
+                    and visual.current(job) and job.locator.verify())
     if hit.method=="局部复核":
         return bool(_GAME.fullmatch(name) and game_window(job.locator.last_window))
     return hit.method in {"控件","窗口控件","输入框","本机文字","图标文字"}

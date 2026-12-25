@@ -135,6 +135,8 @@ class Work:
         self.last_write=None
         self.rejoining=False
         self.effect=""
+        self.effect_app=""
+        self.effect_time=0
         self.effect_view=None
         self.action=None
         self.android=False
@@ -254,6 +256,8 @@ class Work:
         self.last_write=None
         self.rejoining=False
         self.effect=""
+        self.effect_app=""
+        self.effect_time=0
         self.effect_view=None
         self.local_choice=None
         self.selected={}

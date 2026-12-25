@@ -2,6 +2,10 @@
 
 ## Application lookup and interruption checks
 
+The `test_field_surface` suite paints a fictional app in memory. Its fake Windows input backend counts body writes and button presses. Cases cover an application-owned popup, a foreign popup, a blinking caret without a native edit control, a covered footer, a wrong heading, duplicate results, existing drafts and failure indicators. The combined obstruction case must finish with one body insertion, one submit click, a newly visible outgoing bubble and zero provider calls. A second case routes pixel recognition through the packaged Windows OCR helper and local fallback while every click and text event goes to the fake input backend.
+
+`test_field_receipt` also draws seven short strings with Microsoft YaHei in two themes at four sizes. It runs local OCR on all 56 generated examples and checks both the draft and bubble. It exercises cancellation, wrong-window and expiry checks, and verifies that a result check cannot replace a newer encrypted task. No account, microphone or live messaging window is needed. Neither suite establishes delivery to a remote service.
+
 After `scripts/build.ps1`, run `scripts/check-fields.ps1` on a Windows desktop. The small WPF fixture must be in the foreground. If the build console lacks activation rights, select the window titled **CueTern · 本机定位自检（虚构数据）** within 45 seconds. It runs 11 checks against the built Locate.exe, including a tall editor, a password field excluded from results, a list item sharing the heading text, exact field readback and a new history row. It changes only its own sample data. No keyboard or mouse input is injected.
 
 The separate in-memory `test_field_path` suite runs the worker, planner, control checks and executor with fictional data. On one Windows run of the 0.5.2 candidate, five full trials each completed four steps with six local actions, one simulated submission and zero model calls. Median elapsed time was 1.58 seconds, ranging from 1.53 to 1.61 seconds. There was no connection to a messaging service. This measures a controlled example, not a real application's reliability or latency.

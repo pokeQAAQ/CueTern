@@ -411,6 +411,10 @@ def matches(option,hit,hwnd):
     if option.role=="Caption":
         return bool(option.screen and option.hwnd==hwnd==win32gui.GetForegroundWindow()
                     and hit.method=="本机文字" and not el and locator.norm(option.label)==locator.norm(hit.label))
+    if option.role=="Composer":
+        return bool(option.screen==(hit.x,hit.y) and option.hwnd==hwnd==win32gui.GetForegroundWindow()
+                    and hit.method=="本机布局" and hit.role=="Edit" and not el
+                    and option.label==hit.label=="消息输入框")
     if (option.label==hit.label and hit.label in {"搜索框","消息输入框"} and option.role==hit.role=="Edit"
             and hit.method=="输入框" and option.runtime and option.pid):
         import field_proof

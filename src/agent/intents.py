@@ -116,12 +116,17 @@ def command(text):
 
 def speech_names(text):
     # Spelled-out ASR results are resolved only for a known local installation.
-    s=normalize(unicodedata.normalize("NFKC",text))
+    # Spelling fixes for app names must not rewrite a dictated body. In
+    # particular, NFKC would turn full-width punctuation into different text.
+    match=re.search(r"(?:给|向).{2,38}?(?:发送|发一?[条个句段])(?P<body>.{1,86})$",text)
+    body=match["body"].rstrip() if match else ""
+    prefix=text[:match.start("body")] if match else text
+    s=normalize(unicodedata.normalize("NFKC",prefix))
     if (re.search(r"(?i)\bm\s+e\s+m\s+u\s*模拟器",s) or re.search(r"(?i)m\s*e\s*m\s*u\s*模拟器",s)) and (
         launch.TARGETS[launch.MUMU][0].is_file() and not has_other_emulator()):
         s=re.sub(r"(?i)m\s*e\s*m\s*u\s*模拟器","MuMu模拟器",s)
     s=re.sub(r"(?i)(?:edit(?:\s*型)?|edge|e\s*d\s*g\s*e|艾吉|埃奇|爱奇|爱几)\s*浏览器","Edge浏览器",s)
-    return s
+    return s+body
 
 
 POLITE=r"(?:(?:嗯|哎|诶|啊|那|现在|刚才|这个|好吧|好的|行|就|再|先|请|麻烦|你|能不能|给我|帮我|直接|试着|自己|去|我想要|我要|可不可以|替我|让|把|将|需要|我想|赶紧|立刻|还是|来|可以|在电脑上|为我|好|帮忙|我说的是|我要的是)[,，。]*)*"

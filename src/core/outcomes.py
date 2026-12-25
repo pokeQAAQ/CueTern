@@ -40,6 +40,7 @@ REASONS = {
     "incomplete_list": "应用返回的控件列表不完整，无法核实唯一目标。",
     "submit_unavailable": "原文已写入，找不到唯一可核实的发送按钮，保留了草稿。",
     "target_header": "当前标题与指定对象不一致，未继续输入。",
+    "login": "应用正在等待登录，未继续操作。",
     "query_occupied": "应用内搜索框已有其他内容，未覆盖。",
     "draft_present": "编辑框里已有草稿，已保留原文，未追加或发送。",
     "editor_unreadable": "应用未提供可核对的编辑框，未写入正文。",
