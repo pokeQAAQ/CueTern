@@ -73,6 +73,16 @@ def lost(dialog):
                 dialog.diagnostics[-1].get("cause") in {"duplicate_target","result_changed"})
 
 
+def decline(text):
+    """Only whole replies count. A new instruction may contain these words."""
+    return bool(re.fullmatch(
+        r"(?:那就|那)?(?:请|你)?(?:暂时|现在|先|都)?"
+        r"(?:取消(?:任务|选择|发送)?|算了|停止|都不对|不对|不是这个|"
+        r"(?:别|不要|不用|不)(?:再|继续|帮我|替我)?(?:选|选择|挑|发|发送|发出去|操作)(?:了)?|"
+        r"我(?:来|自己|自己来)(?:选|挑|选择|挑选|处理|操作)(?:(?:一|1)?[个项条])?)"
+        r"(?:吧|啊)?",key(text)))
+
+
 def respond(flow,dialog,msg):
     """Consume a fresh, explicit reply, never an automatic fallback."""
     offer=flow.field_offer
@@ -84,15 +94,19 @@ def respond(flow,dialog,msg):
     if not offer and not lost(dialog):
         return False
     count=len(offer.identities) if offer else 0
-    if (key(text) in {"取消","算了","不选","不发了","停止","不要发","取消任务","别发了"}
+    if (decline(text)
             or count==1 and choose(re.sub(r"(?:吧|呀|啊)$","",key(text)),offer.options)==1):
         flow.field_reply="cancel"
-        flow.field_session=None
+        flow.field_session=flow.bound_app=None
+        flow.mode="clarify"
+        flow.rejoining=False
         return True
     index=answer(text,count or 9)
     if index is None and flow.mode not in {"retry","continue"} and not re.fullmatch(
             r"(?:(?:我选|我选择|选|选择|点|就选)?第?[0-9一二三四五六七八九十两]+(?:个|项|条|个匹配项)?"
-            r"|(?:我选|我选择|选|选择|就选|就要|就用|就是|就)这[个项条]|中间|最上面|最下面|上面那个|下面那个)(?:吧|啊)?",key(text)):
+            r"|(?:我选|我选择|选|选择|就选|就要|就用|就是|就)这[个项条]|中间|最上面|最下面|上面那个|下面那个"
+            r"|(?:先|请|你)?(?:别|不要|不准)(?:随便|乱|随机|自己|替我|帮我)(?:选|选择|挑)(?:(?:一|1)?[个项条])?"
+            r"|我还没说完|等一下|等等)(?:吧|啊)?",key(text)):
         return False
     if (not offer or not offer.valid(flow) or dialog.status!="asked" or not dialog.live or dialog.restored
             or msg.get("live") is not True or msg.get("point") or msg.get("fresh")):

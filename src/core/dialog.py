@@ -134,11 +134,12 @@ class Conversation:
         if self.status=="stopped" or not msg.get("live") or msg.get("point") or self.restored:
             self.foreground_app=None
         prior=self.work.goal
+        choosing=self.work.field_offer is not None
         self.work.begin(self,msg)
         # Keep the human-visible conversation. An unrelated instruction must
         # not inherit tool output, failed steps or targets from a previous job.
         if (text and prior and self.work.mode=="new" and not self.work.revise_window and
-                (self.status=="stopped" or (self.status in {"partial","error","unverified","limit"}
+                (choosing or self.status=="stopped" or (self.status in {"partial","error","unverified","limit"}
                  and not goal.refers_back(text) and text!=prior))):
             self.isolate()
         answering=self.status=="asked" and bool(re.fullmatch(

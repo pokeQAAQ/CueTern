@@ -315,6 +315,24 @@ class FieldPath(unittest.IsolatedAsyncioTestCase):
         self.assertEqual((j.dialog.status,self.sends),("done",1))
         self.assertFalse(self.other or self.provider.calls)
 
+    async def test_declining_or_delaying_a_choice_never_enters_the_planner(self):
+        for text,status in (("暂时不要发","stopped"),("我自己选一个","stopped"),("先不选","stopped"),
+                            ("别随便选一个","asked"),("我还没说完","asked")):
+            d=await self.offer()
+            before=list(self.visits)
+            j=await self.run_job(text,dialog=d,bridge=self)
+            self.assertEqual((j.dialog.status,self.visits),(status,before),text)
+            self.assertEqual(bool(d.work.field_offer),status=="asked")
+            self.assertFalse(self.other or self.provider.calls or self.sends or self.draft)
+
+    async def test_new_goal_does_not_share_the_previous_choice_prompt(self):
+        d=await self.offer()
+        d.submit(dict(live=True,text="打开旅行笔记"))
+        self.assertIsNone(d.work.field_offer)
+        self.assertEqual(d.prompt(),"打开旅行笔记")
+        self.assertEqual(d.requests,["打开旅行笔记"])
+        self.assertFalse(d.replies or d.plan.steps)
+
     async def test_switched_window_does_not_reopen_or_send(self):
         d=await self.offer()
         with patch.object(w.win32gui,"GetForegroundWindow",return_value=WIN+100):
