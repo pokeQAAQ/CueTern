@@ -3,6 +3,7 @@ import asyncio
 import json
 import time
 import unittest
+from dataclasses import replace
 from unittest.mock import patch,AsyncMock
 from PIL import Image
 import locator
@@ -36,6 +37,7 @@ class FieldPath(unittest.IsolatedAsyncioTestCase):
         self.visits=[]
         self.other=[]
         self.same_name=False
+        self.permitted=""
         self.stale=False
         self.account_changed=False
         self.dupe=False
@@ -108,7 +110,7 @@ class FieldPath(unittest.IsolatedAsyncioTestCase):
         self.visits.append(runtime)
         if runtime==self.search["runtime"]:
             self.focus=self.search
-        elif runtime==self.row["runtime"] and not self.same_name and self.query==self.row["name"]:
+        elif runtime==(self.permitted if self.same_name else self.row["runtime"]) and self.query==self.row["name"]:
             self.active=True
             self.focus=None
         elif runtime==self.compose["runtime"] and self.active:
@@ -220,9 +222,98 @@ class FieldPath(unittest.IsolatedAsyncioTestCase):
     async def test_duplicate_results_do_not_choose_a_person_by_position(self):
         self.same_name=True
         j=await self.run_job(self.request,bridge=self)
-        self.assertEqual((j.dialog.status,j.blocker),("partial","duplicate_target"))
+        self.assertEqual((j.dialog.status,j.blocker),("asked","duplicate_target"))
         self.assertEqual(self.query,self.row["name"])
         self.assertFalse(self.sends or self.draft or self.other or self.provider.calls)
+
+    async def offer(self):
+        self.same_name=True
+        j=await self.run_job(self.request,bridge=self)
+        self.assertEqual(j.dialog.status,"asked")
+        self.assertEqual(len(j.options),2)
+        self.assertFalse(self.provider.calls or self.sends or self.other or self.draft)
+        return j.dialog
+
+    async def test_any_one_rejoins_same_application(self):
+        d=await self.offer()
+        self.permitted=self.row["runtime"]
+        j=await self.run_job("随便选一个",dialog=d,bridge=self)
+        self.assertEqual((j.dialog.status,j.dialog.work.goal,self.sends),
+                         ("done",self.request,1),(j.blocker,j.decisions,self.records[-3:]))
+        self.assertEqual(self.visits,["1.9","1.7","1.5"])
+        self.assertEqual(self.query,"春日小组")
+        self.assertFalse(self.other or self.provider.calls)
+
+    async def test_ordinal_rejoins_second_row(self):
+        d=await self.offer()
+        self.permitted="1.8"
+        j=await self.run_job("我选第2项",dialog=d,bridge=self)
+        self.assertEqual((j.dialog.status,self.sends),("done",1),(j.blocker,j.decisions))
+        self.assertEqual(self.visits,["1.9","1.8","1.5"])
+        self.assertFalse(self.other or self.provider.calls)
+
+    async def test_selection_rejected_if_rows_changed(self):
+        d=await self.offer()
+        self.row["runtime"]="1.33"
+        j=await self.run_job("选第一个",dialog=d,bridge=self)
+        self.assertEqual((j.dialog.status,j.blocker),("partial","result_changed"))
+        self.assertFalse(self.other or self.provider.calls or self.sends or self.draft)
+
+    async def test_selection_requires_the_exact_query_even_with_stale_rows(self):
+        d=await self.offer()
+        controls=self.controls()
+        self.controls=lambda:controls
+        self.query="另一小组"
+        j=await self.run_job("随便选一个",dialog=d,bridge=self)
+        self.assertEqual((j.dialog.status,j.blocker),("partial","result_changed"))
+        self.assertFalse(self.other or self.provider.calls or self.sends or self.draft)
+
+    async def test_restarted_dialog_never_reconstructs_old_choices(self):
+        d=await self.offer()
+        snapshot=d.snapshot()
+        self.assertNotIn("1.7",json.dumps(snapshot))
+        restored=w.Conversation.from_snapshot(snapshot)
+        self.assertIsNone(restored.work.field_offer)
+        j=await self.run_job("随便选一个",dialog=restored,bridge=self)
+        self.assertEqual((j.dialog.status,j.blocker),("partial","result_changed"))
+        self.assertFalse(self.other or self.provider.calls or self.sends or self.draft)
+
+    async def test_expiry_is_checked_locally_and_does_not_restart(self):
+        d=await self.offer()
+        d.work.field_offer=replace(d.work.field_offer,expires=time.monotonic()-1)
+        for answer in ("随便挑一个吧","继续"):
+            j=await self.run_job(answer,dialog=d,bridge=self)
+            self.assertEqual((j.dialog.status,j.blocker),("partial","result_changed"))
+            self.assertIsNone(d.work.field_offer)
+        self.assertFalse(self.other or self.provider.calls or self.sends or self.draft)
+
+    async def test_unsupported_ordinal_does_not_invent_a_new_task(self):
+        d=await self.offer()
+        j=await self.run_job("我选第3项",dialog=d,bridge=self)
+        self.assertEqual((j.dialog.status,len(j.options)),("asked",2))
+        self.assertEqual(d.work.goal,self.request)
+        self.permitted="1.8"
+        j=await self.run_job("下面那个",dialog=d,bridge=self)
+        self.assertEqual((j.dialog.status,self.sends),("done",1))
+        self.assertFalse(self.other or self.provider.calls)
+
+    async def test_switched_window_does_not_reopen_or_send(self):
+        d=await self.offer()
+        with patch.object(w.win32gui,"GetForegroundWindow",return_value=WIN+100):
+            j=await self.run_job("第一个",dialog=d,bridge=self)
+        self.assertEqual(j.dialog.status,"partial")
+        self.assertIsNone(d.work.field_offer)
+        self.assertFalse(self.other or self.provider.calls or self.sends or self.draft)
+        self.ensure.assert_called_once()
+
+    async def test_continue_does_not_choose_and_cancel_clears(self):
+        d=await self.offer()
+        j=await self.run_job("继续",dialog=d,bridge=self)
+        self.assertEqual(j.dialog.status,"asked")
+        j=await self.run_job("取消",dialog=d,bridge=self)
+        self.assertEqual(j.dialog.status,"stopped")
+        self.assertIsNone(d.work.field_offer)
+        self.assertFalse(self.other or self.provider.calls or self.sends or self.draft)
 
     async def test_existing_query_resumes_and_never_retypes(self):
         self.focus=self.search

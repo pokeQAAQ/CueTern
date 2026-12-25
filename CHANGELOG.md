@@ -1,5 +1,12 @@
 # Changelog
 
+## 0.5.4 · Continuing a lookup across window changes
+
+- Keep the current task when a user answers a same-name question by voice or text. Recheck the window, search term and ordered list before applying a choice. A plain resume never chooses a recipient.
+- Group repeated OCR readings beside one icon. Separate suggestions and history from candidate rows.
+- Continue a supported lookup when Windows exposes only some controls. Switch to local screen checks without entering the name twice.
+- Remove duplicate delays from bounded local checks, retain a fresh frame after local actions and relocate a rejected target once before any input. Keep the one-attempt limit on submission.
+
 ## 0.5.3 · Reading custom chat windows
 
 - Resolve an explicit single recipient even when their name contains a media noun. Keep attachments, group broadcasts and ambiguous addressees out of the literal-message path.

@@ -37,6 +37,7 @@ REASONS = {
     "no_step": "没能找到可执行的下一步。",
     "existing_body": "当前对象下已有相同的文字，未重复发送。",
     "duplicate_target": "搜索到多个同名对象，无法区分，未输入正文。",
+    "result_changed": "上次的匹配列表已变化，没有沿用之前的选择，未输入正文。",
     "incomplete_list": "应用返回的控件列表不完整，无法核实唯一目标。",
     "submit_unavailable": "原文已写入，找不到唯一可核实的发送按钮，保留了草稿。",
     "target_header": "当前标题与指定对象不一致，未继续输入。",

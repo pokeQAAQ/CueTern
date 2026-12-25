@@ -254,6 +254,8 @@ class PanelExecutor(Executor):
             bridge=getattr(self.owner,"bridge",None)
             outcome=await bridge.dispatch(self.owner,cmd) if bridge else None
             if outcome:
+                if getattr(self.owner,"field_path",None):
+                    self.owner.field_path.proposed=""
                 if outcome["state"]!="acted" or outcome.get("verified") is False:
                     changed=outcome["state"] in ("expired","changed")
                     self.owner.abort("paused","窗口或控件已变，之前的动作已作废。" if changed else
@@ -274,6 +276,10 @@ class PanelExecutor(Executor):
             if not self.owner.locator.verify():
                 self.owner.brain.observe_again("画面已更新，旧点击未执行。请在新画面重新定位。")
                 return ExecResult(cmd,error=STOPPED_BEFORE_SEND)
+            if getattr(self.owner,"field_path",None):
+                # Past this point input may have reached the OS even if
+                # delivery is interrupted. No automatic replay is allowed.
+                self.owner.field_path.proposed=""
         # An automatic escape belongs only to this one MuMu window. Lock each
         # physical key event to it, then return focus control to the next turn.
         hwnd=getattr(self.owner.brain,"back_window",0)
@@ -474,11 +480,12 @@ class PanelBrain(Brain):
                 focused=await self.job.locator.native.ask(dict(op="focus",x=0,y=0))
                 lookup=cmd.args["text"]!=action.body
                 ticket=None
-                if focused:
+                visual=getattr(getattr(self.job,"field_path",None),"visual",None)
+                if visual and visual.intent==cmd.args["text"]:
+                    ticket=await visual.issue(self.job,cmd.args["text"],focused[0] if focused else None)
+                elif focused:
                     ticket=(await action.lookup(self.job,focused[0],cmd.args["text"]) if lookup
                             else await action.editor(self.job,focused[0]))
-                elif (visual:=getattr(getattr(self.job,"field_path",None),"visual",None)):
-                    ticket=await visual.issue(self.job,cmd.args["text"])
                 if not ticket:
                     self.observe_again("在此应用的空搜索框里仅输入对象原名，先找到并打开正确对象。" if lookup else
                                        "没有核实当前编辑对象和输入框，尚未输入正文。先核对正确的对象标题，避免重复。")
@@ -640,7 +647,19 @@ class PanelBrain(Brain):
         # Don't spend two full 1.5s timeouts observing an unchanged desktop.
         # Leave the full observation window intact for model-planned actions.
         prior=self.cfg.app_response_timeout_s
-        if "scroll" in self._turn_verbs:
+        # Only the bounded local path can mark these batches. Its explicit
+        # waits are followed by fresh UIA / pixel reads, even when there is
+        # no full-screen repaint. Keep the normal timeout for submission.
+        local=getattr(self.job,"field_batch","")
+        poll=local=="probe" and self._turn_verbs=={"wait"}
+        if local and local!="done" and self.job.field_path:
+            self.job.field_path.frames.request(self.clock.now())
+        if poll or local=="done" and self._turn_verbs=={"done"}:
+            self.cfg.app_response_timeout_s=min(prior,.01)
+        elif (local in {"search_box","query","result","editor","body","reveal"}
+              and self._turn_verbs and self._turn_verbs<={"click","type","note"}):
+            self.cfg.app_response_timeout_s=min(prior,.38)
+        elif "scroll" in self._turn_verbs:
             self.cfg.app_response_timeout_s=min(prior,.42)
         elif direct:
             if self._last_mutating_cmd is None:
@@ -653,7 +672,7 @@ class PanelBrain(Brain):
             stable = await super()._settle()
         finally:
             self.cfg.app_response_timeout_s=prior
-        if (not self.cfg.dry_run and not self._stopping() and self._turn_verbs
+        if (not poll and not self.cfg.dry_run and not self._stopping() and self._turn_verbs
                 and self._turn_verbs <= {"wait","note"}
                 and self.job.dialog.plan.done==self.checkpoint_done
                 and getattr(self.ring,"changes",0)==self.observed_changes):
@@ -1238,6 +1257,7 @@ class Job:
         self.edit_issue=""
         self.field_action=None
         self.field_path=None
+        self.field_batch=""
         self.phase=""
         self.draft=goal.forbid_submit(dialog.work.goal)
         self.watch = None
@@ -1457,6 +1477,16 @@ class Job:
                 return "paused",self.watch.failure or "已暂停"
         if self.demo and self.live:
             raise RuntimeError("离线测试禁止实操")
+        flow=self.dialog.work
+        if flow.field_reply=="cancel":
+            return "stopped","已取消选择，未输入正文。"
+        if flow.field_reply=="expired":
+            self.blocker="result_changed"
+            return "partial","上次的候选列表已失效，请重新说出应用、对象和内容。"
+        if flow.field_reply=="repeat" and flow.field_offer:
+            self.blocker="duplicate_target"
+            self.decisions["choice_count"]=len(flow.field_offer.identities)
+            return "asked",flow.field_offer.prompt
         if self.dialog.work.pending_write is True:
             return self.partial()
         if self.live and self.dialog.work.mode in {"retry","continue","handled"} and self.dialog.work.effect:
@@ -1583,7 +1613,7 @@ class Job:
                 return "partial","刚才的结果页已离开前台，未向其他窗口输入。"
             self.dialog.work.sequence=None
         native=None if self.web_tail or planned_web else self.dialog.work.action
-        action=None if self.web_tail or planned_web else launch.app_request(self.request)
+        action=None if self.web_tail or planned_web or flow.field_offer else launch.app_request(self.request)
         seq=self.dialog.work.sequence if self.live and not self.demo else None
         if seq:
             self.budget=max(self.budget,len(seq.steps)+5)
@@ -1709,6 +1739,7 @@ class Job:
                     raise RuntimeError("无法启动紧急停止监听，实操已取消。")
                 self.brain.user_idle = monitor.idle_for
             capture = Capturer(backend, display, clock, ring, fps=cfg.fps, max_edge=PROFILES[self.dialog.meter.profile],
+                gate=self.field_path.frames if self.field_path else None,
                 jpeg_quality=cfg.jpeg_quality, on_capture_lost=lambda: stop("屏幕捕获中断，已停止。")).start()
             prompt = self.dialog.prompt()
             if self.web_result is not None:

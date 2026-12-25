@@ -10,12 +10,23 @@ import field_pixels as fs
 import field_layout as layout
 from field_layout import Word
 import locator
+import phone
 import test_pipeline as harness
-from test_targeting import WIN
+from test_targeting import WIN,field
 import worker as w
 
 
 class Geometry(unittest.TestCase):
+    def test_retaining_one_fresh_frame_is_not_progress(self):
+        gate=w.field_path.FieldFrames()
+        still=Image.new("RGB",(480,320),"white")
+        self.assertEqual(gate.check(still,0)[:2],(True,True))
+        self.assertEqual(gate.check(still,.25)[:2],(False,False))
+        gate.request(.40)
+        self.assertEqual(gate.check(still,.35)[:2],(False,False))
+        self.assertEqual(gate.check(still,.50)[:2],(True,False))
+        self.assertEqual(gate.check(still,.75)[:2],(False,False))
+
     def test_ocr_centers_use_original_line_after_deskew(self):
         rows=[[dict(label="春",x=38,y=70,w=28,h=28,lx=38,ly=56,rx=66,ry=57),
                dict(label="日",x=68,y=71,w=22,h=28,lx=68,ly=57,rx=90,ry=58)]]
@@ -132,6 +143,9 @@ class PaintedApp(unittest.IsolatedAsyncioTestCase):
         self.delivered=False
         self.drop=False
         self.dupe=False
+        self.second_icon=False
+        self.echoes=False
+        self.icon="#256adc"
         self.mismatch=False
         self.old=False
         self.no_caret=False
@@ -166,7 +180,7 @@ class PaintedApp(unittest.IsolatedAsyncioTestCase):
                 self.presses.append((e.x,e.y))
                 if e.y<82 and e.x<300:
                     pass
-                elif e.y<210 and e.x<290 and self.query=="春日小组":
+                elif e.y<(280 if self.second_icon else 210) and e.x<290 and self.query=="春日小组":
                     self.active=True
                 elif e.x>=326 and 480<e.y<619 and self.active:
                     self.editor_clicks+=1
@@ -210,8 +224,11 @@ class PaintedApp(unittest.IsolatedAsyncioTestCase):
         if not self.presses or self.query:
             d.rectangle((61,33,110,53),fill="#999999")
         if self.query and not self.active:
-            d.rectangle((49,122,98,171),fill="#256adc")
+            d.rectangle((49,122,98,171),fill=self.icon)
             d.rectangle((115,134,188,154),fill="#444444")
+            if self.second_icon:
+                d.rectangle((49,213,98,262),fill="#345fed")
+                d.rectangle((115,225,188,245),fill="#444444")
         if self.active:
             d.rectangle((341,33,425,55),fill="#202123")
             for x in (341,392,433,488):
@@ -244,6 +261,8 @@ class PaintedApp(unittest.IsolatedAsyncioTestCase):
         if self.query and not self.active:
             label(36,84,"联系人")
             label(115,134,"春日小组")
+            if self.second_icon:
+                label(115,225,"春日小组")
         if self.active:
             label(341,33,"春日小组")
         label(1092,635,"发送",width=52)
@@ -252,9 +271,10 @@ class PaintedApp(unittest.IsolatedAsyncioTestCase):
         if self.delivered:
             label(995,360,"晚安","#95ec69",50)
 
-    @unittest.skipUnless((Path(os.environ["WINDIR"])/"Fonts"/"msyh.ttc").is_file(),"Chinese font unavailable")
-    async def test_visible_pixels_to_worker_with_real_ocr(self):
+    def real_ocr(self):
         """Only 'ocr' calls reach Locate. All input stays in this process."""
+        if not (Path(os.environ["WINDIR"])/"Fonts"/"msyh.ttc").is_file():
+            self.skipTest("Chinese font unavailable")
         self.font=ImageFont.truetype(str(Path(os.environ["WINDIR"])/"Fonts"/"msyh.ttc"),21)
         self.samples=0
         ask,read,small,scan=self.readers
@@ -268,6 +288,9 @@ class PaintedApp(unittest.IsolatedAsyncioTestCase):
         self.enterContext(patch.object(locator,"local_read",new=read))
         self.enterContext(patch.object(fs,"small_text",new=small))
         self.enterContext(patch.object(fs,"scan",new=scan))
+
+    async def test_visible_pixels_to_worker_with_real_ocr(self):
+        self.real_ocr()
         self.blinking=self.popup=self.ring=True
         j=await self.run_case()
         self.assertGreater(self.samples,0)
@@ -277,6 +300,18 @@ class PaintedApp(unittest.IsolatedAsyncioTestCase):
         for name in ("query_read","title_read","body_read","history_match","draft_cleared"):
             self.assertEqual(j.decisions[name],1)
 
+    async def test_same_name_spoken_reply_with_real_ocr(self):
+        self.real_ocr()
+        self.second_icon=True
+        j=await self.answer("第二个")
+        self.assertGreater(self.samples,0)
+        self.assertEqual((j.dialog.status,self.pressed,self.query),("done",1,"春日小组"),
+                         (j.blocker,j.decisions,self.presses))
+        self.assertGreater(self.presses[1][1],210)
+        self.assertEqual("".join(self.writes),"晚安")
+        for flag in ("choice_applied","query_check","body_read","history_match","draft_cleared"):
+            self.assertEqual(j.decisions[flag],1)
+
     async def read(self,native,shot,box,hint,**kw):
         if hint=="搜索":
             return [Word("搜索",60,33,44,21)] if box.x<40 and box.y<65 else []
@@ -285,8 +320,15 @@ class PaintedApp(unittest.IsolatedAsyncioTestCase):
                 return [Word("另一个人" if self.mismatch else hint,341,33,85,23)]
             if not self.query:
                 return []
+            if box.y<70 and box.x<300 and box.h<100:
+                return [Word(self.query,61,33,84,21)]
             row=Word(hint,115,134,74,21)
-            return [Word("联系人",36,80,71,19),row]+([Word(hint,115,225,74,21)] if self.dupe else [])
+            if self.echoes:
+                return [Word(hint,45,70,74,18),Word("联系人（1）",36,96,89,18),row,
+                        Word("搜一搜",35,205,69,20),Word(hint,115,205,74,21),
+                        Word("聊天记录",36,252,88,19),Word(hint,115,302,74,21)]
+            return [Word("联系人",36,80,71,19),row]+(
+                [Word(hint,115,225,74,21)] if self.dupe or self.second_icon else [])
         if hint=="发送":
             return [Word("发送",1092,635,42,20)]
         if hint=="晚安" and self.draft and box.x<400:
@@ -295,8 +337,8 @@ class PaintedApp(unittest.IsolatedAsyncioTestCase):
             return [Word(hint,995,360,42,21)]
         return []
 
-    async def run_case(self):
-        j=harness.make_job(self.request)
+    async def run_case(self,text=None,dialog=None):
+        j=harness.make_job(text or self.request,dialog)
         j.bridge=None
         if self.recognize:
             j.dialog.draft_origin=int(time.time())-90
@@ -351,6 +393,119 @@ class PaintedApp(unittest.IsolatedAsyncioTestCase):
         self.dupe=True
         j=await self.run_case()
         self.assertEqual((j.blocker,self.pressed,self.draft),("duplicate_target",0,""))
+
+    async def test_echo_suggestion_and_history_do_not_require_selection(self):
+        self.echoes=True
+        j=await self.run_case()
+        self.assertEqual((j.dialog.status,self.pressed),("done",1),(j.blocker,j.decisions))
+        self.assertEqual([j.decisions[n] for n in ("exact_rows","result_hits","ignored_rows")],[4,1,3])
+
+    async def answer(self,text):
+        j=await self.run_case()
+        self.assertEqual((j.dialog.status,self.pressed,self.draft,len(self.presses)),("asked",0,"",1))
+        reply=phone.interpret(w.speech_names(text),options=j.options,answering=True)
+        self.assertEqual(reply["action"],"submit",reply)
+        return await self.run_case(reply["text"],j.dialog)
+
+    async def test_spoken_delegation_rechecks_only_verified_row(self):
+        self.dupe=True
+        j=await self.answer("随便选一个")
+        self.assertEqual((j.dialog.status,self.pressed,self.query),("done",1,"春日小组"),
+                         (self.presses,j.decisions,j.blocker))
+        self.assertEqual(j.decisions["choice_applied"],1)
+        self.assertEqual("".join(self.writes),"晚安")
+
+    async def test_spoken_ordinal_uses_second_physical_row(self):
+        self.second_icon=True
+        j=await self.answer("第二个")
+        self.assertEqual((j.dialog.status,self.pressed),("done",1),(self.presses,j.decisions,j.blocker))
+        self.assertLess(210,self.presses[1][1])
+
+    async def test_replaced_avatar_invalidates_offer_without_another_click(self):
+        self.second_icon=True
+        j=await self.run_case()
+        self.assertEqual(j.dialog.status,"asked")
+        self.icon="#267e43"
+        j=await self.run_case("第一个",j.dialog)
+        self.assertEqual((j.blocker,self.pressed,len(self.presses)),("result_changed",0,1),j.decisions)
+
+    def hybrid(self,mode):
+        edit=dict(field(25,23,name="搜索",aid="SearchBox"),w=255,h=40,pid=84,runtime="1.9",searchRole=True)
+        row=dict(field(38,121,role="ListItem",name="春日小组",aid="row"),w=216,h=48,pid=84,runtime="1.7")
+        async def partial(native,r):
+            native.available=True
+            current=dict(edit,runtime="1.11") if mode=="rebound" and self.presses else edit
+            controls=[current]
+            if mode=="composer" and self.query and not self.active:
+                controls.append(row)
+            op=r["op"]
+            if op=="find":
+                return [el for el in controls if (el["role"]=="Edit" if r["edit"] else el["name"] in r["names"])]
+            if op=="point":
+                return [el for el in controls if locator._at_point(el,(r["x"],r["y"]))]
+            if op=="focus" and self.presses and not self.active:
+                if mode=="changed":
+                    return [dict(edit,runtime="1.10",secure=True)]
+                return [] if mode=="focus" else [current]
+            if op=="fieldFocus" and mode in {"results","composer"} and not self.active:
+                return [dict(runtime="1.9",pid=84,token="a"*32)]
+            if op=="sameField" and not self.active:
+                return [r["expected"]==self.query]
+            return []
+        self.enterContext(patch.object(locator.Native,"ask",new=partial))
+
+    async def check_hybrid(self,mode,stage):
+        self.hybrid(mode)
+        j=await self.run_case()
+        self.assertEqual((j.dialog.status,self.pressed,self.query),("done",1,"春日小组"),
+                         (j.decisions,j.blocker,self.presses,self.records[-2:]))
+        self.assertEqual(j.decisions["visual_handoff"],stage)
+        self.assertEqual("".join(self.writes),"晚安")
+        self.assertEqual(sum(x<300 and y<82 for x,y in self.presses),1)
+        self.assertEqual(j.decisions["missing_labels"],0)
+
+    async def test_native_search_but_no_exposed_focus(self):
+        await self.check_hybrid("focus",1)
+
+    async def test_native_search_without_value_provider(self):
+        await self.check_hybrid("value",1)
+
+    async def test_focused_search_child_replaced_in_place(self):
+        await self.check_hybrid("rebound",1)
+
+    async def test_native_search_then_painted_results(self):
+        await self.check_hybrid("results",2)
+
+    async def test_native_result_then_painted_composer(self):
+        await self.check_hybrid("composer",3)
+
+    async def test_changed_row_before_posting_is_located_again_only_once(self):
+        probe=locator.Locator.refine
+        count=0
+        async def invalidate(instance,frame,cmd,label):
+            nonlocal count
+            if label=="春日小组":
+                count+=1
+                if count==1:
+                    raise locator.Changed("重绘")
+            return await probe(instance,frame,cmd,label)
+        self.enterContext(patch.object(locator.Locator,"refine",new=invalidate))
+        self.hybrid("composer")
+        j=await self.run_case()
+        self.assertEqual((j.dialog.status,j.decisions.get("unposted_refresh"),count),("done",1,2),
+                         (j.blocker,j.decisions,self.presses))
+        self.assertEqual((self.pressed,self.query,"".join(self.writes)),(1,"春日小组","晚安"))
+        self.assertEqual(len(self.presses),4)
+
+    async def test_changed_focus_cannot_use_native_search_location(self):
+        self.hybrid("changed")
+        j=await self.run_case()
+        self.assertEqual((j.blocker,self.pressed,self.query),("field_changed",0,""))
+
+    async def test_cancel_option_is_not_a_row(self):
+        self.dupe=True
+        j=await self.answer("第二个")
+        self.assertEqual((j.dialog.status,self.pressed,len(self.presses)),("stopped",0,1))
 
     async def test_interruption_rechecks_exact_existing_body_without_typing(self):
         self.draft="晚安"

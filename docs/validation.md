@@ -2,6 +2,10 @@
 
 ## Application lookup and interruption checks
 
+Run `test_field_path` and `test_field_surface` together to exercise the handoff between native controls and drawing. Hide focus, withhold the value provider, replace the search control, and expose only the search or result. Each successful fixture must enter one query and one body, post one submission, then observe new content without a provider call. A negative fixture changes focus to a protected control and must receive no text.
+
+The duplicate-name fixtures separate one real row from a search echo, suggestion and history entry. They also cover two distinct rows, a delegated reply, a spoken ordinal, changed results, cancellation, expiry, application switches and restored history. One fixture runs the packaged Windows OCR reader against two drawn rows and passes the reply through the speech command router. It does not use a microphone. A forced redraw rejects a proposal before posting and requires fresh positioning without additional clicks.
+
 The `test_field_surface` suite paints a fictional app in memory. Its fake Windows input backend counts body writes and button presses. Cases cover an application-owned popup, a foreign popup, a blinking caret without a native edit control, a covered footer, a wrong heading, duplicate results, existing drafts and failure indicators. The combined obstruction case must finish with one body insertion, one submit click, a newly visible outgoing bubble and zero provider calls. A second case routes pixel recognition through the packaged Windows OCR helper and local fallback while every click and text event goes to the fake input backend.
 
 `test_field_receipt` also draws seven short strings with Microsoft YaHei in two themes at four sizes. It runs local OCR on all 56 generated examples and checks both the draft and bubble. It exercises cancellation, wrong-window and expiry checks, and verifies that a result check cannot replace a newer encrypted task. No account, microphone or live messaging window is needed. Neither suite establishes delivery to a remote service.

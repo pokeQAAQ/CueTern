@@ -15,6 +15,7 @@ import guidance
 import field_layout
 import field_pixels as pixels
 import field_receipt
+import field_choice
 from field_layout import Word,crop,padded
 from freefall.act.mapping import Mapping
 
@@ -27,6 +28,9 @@ class VisualTicket:
         self.pid=win32process.GetWindowThreadProcessId(self.hwnd)[1]
         self.box=box
         self.runtime="surface:"+("query" if lookup else "body")+":"+str(id(surface))
+        self.control=surface.lookup_control if lookup and not read_only else None
+        if self.control:
+            self.runtime=self.control["runtime"]
         self._expected=text
         self.lookup=lookup
         self.read_only=read_only
@@ -38,8 +42,15 @@ class VisualTicket:
 
     def matches(self,job,editor,text):
         v=self.surface
+        if self.control:
+            import field_proof
+            if (not editor or self.pid!=self.control.get("pid") or
+                    not locator._same_control(self.control,editor) or not field_proof.search_editor(editor,job)):
+                return False
+        elif editor:
+            return False
         return bool(self.expires>time.monotonic() and getattr(job.field_path,"visual",None) is v
-                    and v.ticket is self and v.current(job) and not editor and self._expected==text
+                    and v.ticket is self and v.current(job) and self._expected==text
                     and win32process.GetWindowThreadProcessId(self.hwnd)[1]==self.pid
                     and (v.focused(job,self.box) if not self.read_only else
                          not self.lookup and v.rechecking(job) and v.same_title(job,v.take(job)))
@@ -48,7 +59,8 @@ class VisualTicket:
     async def check(self,job,empty):
         if self.read_only and empty:
             return None
-        if not self.matches(job,None,self._expected):
+        focus=await job.locator.native.ask(dict(op="focus",x=0,y=0)) if self.control else []
+        if not self.matches(job,focus[0] if focus else None,self._expected):
             job.decisions["focus_lost"]=1
             return None
         return await self.surface.value(job,self,empty)
@@ -59,6 +71,8 @@ class Surface:
         self.path=path
         self.attempted=False
         self.bar=None
+        self.lookup_control=None
+        self.checked_query=False
         self.choice=None
         self.base=None
         self.area=None
@@ -87,6 +101,8 @@ class Surface:
         self.refreshed=set()
         self.popup=None
         self.result=None
+        self.result_mark=None
+        self.result_key=None
 
     def release(self):
         """Forget chat crops and editing capability at the end of this run."""
@@ -302,12 +318,90 @@ class Surface:
         import field_path
         return field_path.command(self.intent)
 
-    async def issue(self,job,text):
+    async def issue(self,job,text,focus=None):
         t=self.ticket
-        matched=bool(t and not t.read_only and self.intent==text and t.matches(job,None,text))
+        matched=bool(t and not t.read_only and self.intent==text and t.matches(job,focus,text))
         if matched and await t.check(job,True) is True:
             job.decisions["issue_count"]=job.decisions.get("issue_count",0)+1
             return t
+
+    @staticmethod
+    def supports(action):
+        token=r"[\u3400-\u9fffA-Za-z0-9]{2,24}"
+        return bool(re.fullmatch(token,action.item) and re.fullmatch(token+r"[。！]?",action.body))
+
+    async def from_step(self,job,frame,space,phase,editor):
+        """Switch observation methods without replaying any input."""
+        import field_path
+        import field_proof
+        path=self.path
+        a=path.action
+        flow=job.dialog.work
+        self.space=space
+        if phase=="choice":
+            # A spoken answer starts a new Job, with a new accessibility
+            # bridge. Probe it before relying on any previous observation.
+            focused=await job.locator.native.ask(dict(op="focus",x=0,y=0))
+            if (not a.current(job) or any(e.get("secure") or e.get("toolbar") for e in focused)):
+                path.end(job,"result_changed")
+        shot=pixels.snapshot(job,frame)
+        if (not shot or not self.supports(a) or job.skips or flow.pending_write or flow.effect
+                or a.pending or a.receipt or getattr(job.locator.native,"available",False) is not True):
+            path.end(job,"editor_unreadable")
+        self.attempted=True
+        self.area=(*shot[0],*shot[1].size)
+        if phase=="choice":
+            offer=flow.field_offer
+            if (not offer or offer.area!=self.area or not isinstance(editor,Word)
+                    or not offer.valid(flow) or flow.field_index is None):
+                path.end(job,"result_changed")
+            self.bar=editor
+        else:
+            if not editor:
+                path.end(job,"field_changed")
+            self.bar=Word("",*(round(editor[k]) for k in ("x","y","w","h")))
+        if phase=="result" and "result" in path.used:
+            self.clicked="result"
+            return await self.open_editor(job,frame,space)
+        x,y,w,h=self.area
+        bar=self.bar
+        if (bar.x<x or bar.y<y or bar.point[0]>x+w*.48 or bar.y>y+h*.32
+                or bar.w<max(60,bar.h*2) or not 14<=bar.h<=100
+                or not pixels.unobstructed(job,bar)):
+            path.end(job,"field_changed")
+        self.clicked="search_box"
+        if phase=="search_box":
+            # The failed UIA probe grants no right to type. Recheck ownership,
+            # role, focus, native insertion point and blank pixels first.
+            if (not field_proof.search_editor(editor,job) or not field_path.visible(job,editor)
+                    or flow.last_write or "query" in path.used):
+                path.end(job,"field_changed")
+            focused=await job.locator.native.ask(dict(op="focus",x=0,y=0))
+            if focused:
+                if (not locator._same_control(editor,focused[0])
+                        or not field_proof.search_editor(focused[0],job)):
+                    path.end(job,"field_changed")
+                self.lookup_control=dict(focused[0])
+            job.progress("正在用本机画面核实搜索输入位置",True)
+            return await self.prepare(job,bar,True)
+        # A result list may be drawn even when its search box is an accessible
+        # edit. Never type or click the query again while switching to pixels.
+        if phase not in {"query","choice"}:
+            path.end(job,"field_changed")
+        labels=await pixels.small_text(job.locator.native,shot,bar,a.item)
+        seen=pixels.exact(labels,a.item)
+        if not seen:
+            seen=pixels.exact(await pixels.scan(job.locator.native,shot,bar,a.item,color=True),a.item)
+        self.checked_query=bool(len(seen)==1 and pixels.inside(bar,seen[0]) and self.current(job)
+            and not locator.substantially_changed(crop(shot,bar),crop(self.take(job),bar)))
+        job.decisions["query_check"]=int(self.checked_query)
+        if not self.checked_query:
+            path.end(job,"result_changed" if phase=="choice" else "field_changed")
+        self.reuse=True
+        self.ticket=VisualTicket(self,bar,a.item,True,read_only=True)
+        path.awaiting="query"
+        path.waits=0
+        return await self.results(job,frame,space)
 
     async def read(self,job,frame):
         shot=pixels.snapshot(job,frame)
@@ -396,11 +490,13 @@ class Surface:
             path.end(job,"window")
         possible=pixels.exact(rows,a.item)
         hits=pixels.result_rows(a.item,rows,pane,marks)
-        ambiguous=[e for e in possible if not pixels.suggestion(e,rows)]
-        job.decisions.update(exact_rows=len(possible),result_hits=len(hits),reused_query=int(self.reuse))
-        if len(hits)>1 or pixels.competing(rows,ambiguous,hits,marks):
-            path.end(job,"duplicate_target")
+        unresolved=pixels.unresolved(rows,possible,hits,marks)
+        job.decisions.update(exact_rows=len(possible),result_hits=len(hits),reused_query=int(self.reuse),
+                             unresolved_rows=len(unresolved),ignored_rows=max(0,len(possible)-len(hits)-len(unresolved)),
+                             row_checks=job.decisions.get("row_checks",0)+1)
         if not hits:
+            if job.dialog.work.field_offer:
+                path.end(job,"result_changed")
             if wait:=path.waiting("query"):
                 return wait
             path.end(job,"target")
@@ -408,9 +504,17 @@ class Surface:
             if wait:=path.waiting("query"):
                 return wait
             path.end(job,"field_changed")
-        self.result=hits[0]
+        anchors=[pixels.avatar(hit,marks) for hit in hits]
+        keys=[pixels.row_key(shot,mark) for mark in anchors]
+        index=field_choice.resolve(path,job,"pixels",keys,uncertain=bool(unresolved),
+                                   bar=self.bar,area=self.area)
+        self.result=hits[index]
+        self.result_mark=anchors[index]
+        self.result_key=keys[index]
+        if self.result_key!=pixels.row_key(self.take(job),self.result_mark):
+            path.end(job,"result_changed")
         self.bind_result(job,self.result)
-        return self.pick(job,frame,space,hits[0],"result",a.item)
+        return self.pick(job,frame,space,self.result,"result",a.item)
 
     def bind_result(self,job,el):
         """A drop-down may have its own non-activating top-level window."""
@@ -420,7 +524,8 @@ class Surface:
         self.popup=None
         if hwnd==main:
             return
-        if not hwnd or job.inside(p) or self.reuse or not self.ticket or not self.ticket.lookup:
+        if (not hwnd or job.inside(p) or self.reuse and not self.checked_query
+                or not self.ticket or not self.ticket.lookup):
             self.path.end(job,"covered")
         owner=win32gui.GetAncestor(hwnd,3)
         other=win32process.GetWindowThreadProcessId(hwnd)
@@ -731,6 +836,9 @@ class Surface:
                 or not locator.owns_point(job,job.app_window,el.point,locator.root_at(el.point))
                 or locator.substantially_changed(self.base,crop(shot,el))):
             raise locator.Changed("应用内目标已经变化。")
+        if phase=="result" and (not self.result_mark or
+                self.result_key!=pixels.row_key(shot,self.result_mark)):
+            raise locator.Changed("匹配项发生变化，未选择。")
         if phase in {"editor","reveal"}:
             clear=pixels.clean_box(crop(shot,el)) if phase=="editor" else self.can_refocus(job,shot)
             if not self.same_title(job,shot) or not clear:
@@ -773,8 +881,7 @@ class Surface:
         if self.attempted:
             path.end(job,"field_changed")
         self.attempted=True
-        token=r"[\u3400-\u9fffA-Za-z0-9]{2,24}"
-        if not re.fullmatch(token,a.item) or not re.fullmatch(token+r"[。！]?",a.body):
+        if not self.supports(a):
             path.end(job,"editor_unreadable")
         job.progress("正在本机辨认应用内文字",True)
         found=await self.read(job,frame)

@@ -228,6 +228,7 @@ def section(el,rows):
         if e.point[1]>=el.y or e.x>=el.x+el.h:
             continue
         caption=compact(e.name).strip("·•:：>›")
+        caption=re.sub(r"[（(]?\d{1,4}[)）]?$","",caption)
         if _SECTION.fullmatch(caption):
             tags.append((e.point[1],1))
         elif _SECONDARY.fullmatch(caption):
@@ -240,28 +241,61 @@ def suggestion(el,rows):
                e.x<=el.x+el.w and _SUGGESTION.search(compact(e.name)) for e in rows)
 
 
+def avatar(el,icons):
+    marks=[s for s in icons if beside(el,s)]
+    if marks:
+        return min(marks,key=lambda m:(abs(el.point[1]-m.point[1]),-m.w*m.h))
+
+
 def result_rows(target,rows,box,icons):
-    hits=[]
+    """Several OCR passes may read the same name from one physical row."""
+    grouped={}
     for el in exact(rows,target):
         if not inside(box,el) or suggestion(el,rows):
             continue
-        if any(beside(el,s) for s in icons):
-            hits.append(el)
-    return hits
+        mark=avatar(el,icons)
+        if not mark:
+            continue
+        prior=grouped.get(mark)
+        if not prior or abs(el.point[1]-mark.point[1])<abs(prior.point[1]-mark.point[1]):
+            grouped[mark]=el
+    return sorted(grouped.values(),key=lambda e:(e.y,e.x))
+
+
+def unresolved(rows,possible,hits,marks):
+    """Keep genuine lookalikes. Ignore only explained echoes and secondary rows."""
+    if not hits:
+        return possible
+    first=hits[0]
+    primary=section(first,rows)==1
+    anchors={avatar(hit,marks) for hit in hits}
+    rest=[]
+    for el in possible:
+        if el in hits or suggestion(el,rows):
+            continue
+        mark=avatar(el,marks)
+        if mark and mark in anchors:
+            continue
+        if not mark and el.point[1]<first.y and section(el,rows)==0:
+            # Suggestions and the search echo may precede a labelled group.
+            if primary or (el.x+el.w/2<first.x and el.y+el.h<first.y-first.h):
+                continue
+        if any(abs(el.point[1]-h.point[1])<=max(h.h,el.h)*.60 and
+               min(h.x+h.w,el.x+el.w)-max(el.x,h.x)>=min(h.w,el.w)*.64 for h in hits):
+            continue
+        rest.append(el)
+    return rest
 
 
 def competing(rows,ambiguous,hits,marks):
-    """Queries above the first group are not people in that group."""
-    if len(hits)!=1 or section(hits[0],rows)!=1:
-        return len(ambiguous)>1
-    chosen=hits[0]
-    for el in ambiguous:
-        if el==chosen:
-            continue
-        if (section(el,rows)>0 or el.point[1]>=chosen.y or
-                any(beside(el,m) for m in marks)):
-            return True
-    return False
+    return len(hits)>1 or bool(unresolved(rows,ambiguous,hits,marks))
+
+
+def row_key(shot,mark):
+    """An in-memory fingerprint of the avatar and its visible list position."""
+    import hashlib
+    thumb=crop(shot,mark).convert("RGB").resize((16,16))
+    return mark.point,hashlib.sha256(thumb.tobytes()).digest()
 
 
 class _ThreadInfo(ctypes.Structure):

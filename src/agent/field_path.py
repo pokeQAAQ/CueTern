@@ -5,13 +5,37 @@ title and field contents at dispatch. A selected row alone is never a receipt.
 """
 import asyncio
 import json
+import threading
 import win32gui
 
 import field_action
+import field_choice
 import field_proof
 import guidance
 import locator
 from freefall.act.mapping import Mapping
+from freefall.capture.gate import ChangeGate
+
+
+class FieldFrames(ChangeGate):
+    """Retain one normal capture for a local recheck, without inventing progress."""
+    def __init__(self):
+        super().__init__()
+        self._lock=threading.Lock()
+        self._after=None
+
+    def request(self,after):
+        with self._lock:
+            self._after=after
+
+    def check(self,img,t):
+        keep,changed,score=super().check(img,t)
+        # A frame whose capture started before the action may finish after it.
+        with self._lock:
+            if self._after is not None and t>=self._after:
+                self._after=None
+                keep=True
+        return keep,changed,score
 
 
 def same_control(a,b):
@@ -52,6 +76,11 @@ class FieldPath:
         self.bound_editor=None
         self.plain_search=None
         self.visual=None
+        self.search_anchor=None
+        self.selection=None
+        self.frames=FieldFrames()
+        self.proposed=""
+        self.refreshed=set()
 
     def search_fields(self,job,editors):
         self.plain_search=None
@@ -66,6 +95,20 @@ class FieldPath:
         if len(plain)==1 and not primary:
             self.plain_search=dict(plain[0])
         return primary+plain
+
+    def refreshed_search(self,job,search,focus):
+        # Some applications replace a placeholder edit with a new child on
+        # focus. Require the exact same bounds, app, role and fresh identity.
+        old=self.search_anchor
+        if (not old or self.awaiting!="search_box" or len(search)!=1 or not focus
+                or not field_proof.search_editor(focus,job) or not visible(job,focus)
+                or not locator._same_control(search[0],focus)
+                or old["pid"]!=focus["pid"] or job.dialog.work.last_write
+                or any(abs(old[k]-focus[k])>2 for k in ("x","y","w","h"))):
+            return False
+        self.search_anchor=search[0]
+        job.decisions["search_rebound"]=1
+        return True
 
     def progress(self,job,phase,caption,done=0):
         if phase!="observed" and not self.action.current(job):
@@ -114,16 +157,94 @@ class FieldPath:
         job.chosen_control=guidance.Option(label,hit.role,(x,y),self.action.hwnd,el["pid"],
             el.get("runtime",""),el.get("state",""),screen=(hit.x,hit.y))
         self.bound_editor=editor
+        self.proposed=phase
         self.used.add(phase)
         self.awaiting=phase
         self.waits=0
         return 'note '+json.dumps("目标｜"+label,ensure_ascii=False)+'\nclick %d %d\n'%(x,y)
 
     def waiting(self,phase):
-        if self.awaiting==phase and self.waits<3:
+        delays=(180,360,660)
+        if self.awaiting==phase and self.waits<len(delays):
+            wait=delays[self.waits]
             self.waits+=1
-            return "wait 180\n"
+            return f"wait {wait}\n"
         return None
+
+    def recheck_unposted(self,job):
+        # A changed target can reject a proposed click before any input.
+        # Never repeat an attempted click, a text insert or a submission.
+        phase=self.proposed
+        if not phase:
+            return
+        if phase not in {"search_box","result","editor"} or phase in self.refreshed:
+            self.end(job,"field_changed")
+        self.refreshed.add(phase)
+        self.used.discard(phase)
+        self.proposed=self.awaiting=""
+        self.waits=0
+        if phase=="search_box":
+            self.search_anchor=None
+        elif phase=="result":
+            self.sent_query=True
+            self.awaiting="query"
+        else:
+            self.resolved=False
+        job.decisions["unposted_refresh"]=len(self.refreshed)
+        job.progress("目标刚刚刷新，正在重新核对位置",True)
+
+    async def native_results(self,job,frame,space):
+        a=self.action
+        flow=job.dialog.work
+        self.progress(job,"result","正在核对精确匹配的结果")
+        if flow.field_offer or self.selection:
+            edited=await self.rows(job,edit=True,names=[],fields=True)
+            current=self.search_fields(job,edited)
+            focus=await job.locator.native.ask(dict(op="focus",x=0,y=0))
+            if (len(current)!=1 or len(focus)!=1 or not locator._same_control(self.search,current[0])
+                    or not locator._same_control(self.search,focus[0])):
+                self.end(job,"result_changed")
+            ticket=await field_proof.before(job,a.item)
+            if not ticket:
+                self.end(job,"result_changed")
+            ticket.lookup=True
+            try:
+                verified=ticket.matches(job,focus[0],a.item) and await field_proof.after(job,ticket) is True
+                job.decisions["query_check"]=int(verified)
+                if not verified:
+                    self.end(job,"result_changed")
+            finally:
+                ticket.retire()
+        found=await self.rows(job,names=[a.item],edit=False)
+        hits=[el for el in found if el.get("name")==a.item and
+              el.get("role") in {"Button","ListItem","TreeItem","MenuItem"} and
+              el["pid"]==self.search["pid"]]
+        hits.sort(key=lambda el:(el["y"],el["x"]))
+        job.decisions["row_checks"]=job.decisions.get("row_checks",0)+1
+        job.decisions["exact_rows"]=job.decisions["result_hits"]=len(hits)
+        if hits:
+            ids=[(el["pid"],el["runtime"],center(el)) for el in hits]
+            if len({i[:2] for i in ids})!=len(ids):
+                self.end(job,"duplicate_target")
+            index=field_choice.resolve(self,job,"controls",ids,bar=dict(self.search))
+            cmd=self.pick(job,frame,space,hits[index],a.item,"result")
+            if not cmd:
+                self.end(job,"field_changed")
+            self.sent_query=False
+            return cmd
+        if flow.field_offer:
+            self.end(job,"result_changed")
+        if wait:=self.waiting("query"):
+            return wait
+        return await self.use_pixels(job,frame,space,"query",self.search)
+
+    async def use_pixels(self,job,frame,space,phase,editor):
+        """Continue a partially accessible task at the last verified step."""
+        import field_surface
+        if not self.visual:
+            self.visual=field_surface.Surface(self)
+        job.decisions["visual_handoff"]={"search_box":1,"query":2,"result":3,"choice":4}[phase]
+        return await self.visual.from_step(job,frame,space,phase,editor)
 
     async def next_step(self,job,frame,space):
         self.bound_editor=None
@@ -150,8 +271,18 @@ class FieldPath:
             return None
         if not a.current(job):
             self.end(job,"window")
+        self.recheck_unposted(job)
         if self.visual and self.visual.clicked:
             return await self.visual.next_step(job,frame,space)
+        offer=flow.field_offer
+        if offer:
+            if not offer.valid(flow) or flow.field_index is None:
+                self.end(job,"result_changed")
+            self.used.update(("search_box","query"))
+            if offer.source=="pixels":
+                return await self.use_pixels(job,frame,space,"choice",offer.bar)
+            self.search=offer.bar
+            return await self.native_results(job,frame,space)
         if a.receipt:
             header,existing=await a.visible(job)
             if not header or existing:
@@ -176,7 +307,7 @@ class FieldPath:
         search=self.search_fields(job,editors)
         candidates=[el for el in editors if field_proof.ordinary(el)]
         job.decisions.update(edits=len(editors),search_edits=len(search),ordinary_edits=len(candidates))
-        if not (search or candidates or self.search):
+        if not (search or candidates or self.search or self.search_anchor):
             if (not editors and (not self.used or self.visual) and not flow.last_write and not flow.rejoining
                     and getattr(job.locator.native,"available",None) is True):
                 import field_surface
@@ -186,11 +317,12 @@ class FieldPath:
             return None
         focused=await job.locator.native.ask(dict(op="focus",x=0,y=0))
         focus=focused[0] if focused else {}
+        job.decisions["focus_kind"]=0 if not focus else 1 if field_proof.search_editor(focus,job) else 2
         if not a.current(job):
             self.end(job,"window")
         # Only consider the single editor under a heading matching the exact
         # destination. A named result in a list is insufficient.
-        if candidates:
+        if candidates and (not self.sent_query and self.awaiting!="query"):
             matches=[]
             for el in candidates[:5]:
                 header,already=await a.visible(job,el)
@@ -212,7 +344,9 @@ class FieldPath:
                 if not same_control(el,focus):
                     if wait:=self.waiting("editor"):
                         return wait
-                    return self.pick(job,frame,space,el,el.get("name") or "消息输入框","editor")
+                    if picked:=self.pick(job,frame,space,el,el.get("name") or "消息输入框","editor"):
+                        return picked
+                    self.end(job,"editor_unreadable")
                 if not field_proof.ordinary(focus):
                     self.end(job,"field_changed")
                 if "body" not in self.used:
@@ -232,46 +366,54 @@ class FieldPath:
                     self.waits=0
                     self.progress(job,"body","输入框已定位，正在核对原文",2)
                     return command(a.body)
-                return None
+                self.end(job,"field_changed")
         if self.resolved:
             self.end(job,"target_header")
         if self.awaiting=="result":
             if wait:=self.waiting("result"):
                 return wait
             self.progress(job,"heading","正在检查当前对象标题",1)
-            return None
+            return await self.use_pixels(job,frame,space,"result",self.search)
         last=flow.last_write
         if (self.search and last and last.hwnd==a.hwnd and last.text==a.item and
                 (last.pid,last.runtime)==(self.search["pid"],self.search["runtime"])):
             self.sent_query=True
         if self.sent_query:
-            self.progress(job,"result","正在核对精确匹配的结果")
-            found=await self.rows(job,names=[a.item],edit=False)
-            hits=[el for el in found if el.get("name")==a.item and
-                  el.get("role") in {"Button","ListItem","TreeItem","MenuItem"} and
-                  el["pid"]==self.search["pid"]]
-            job.decisions["exact_rows"]=len(hits)
-            if len(hits)>1:
-                self.end(job,"duplicate_target")
-            if hits:
-                return self.pick(job,frame,space,hits[0],a.item,"result")
-            return self.waiting("query")
+            return await self.native_results(job,frame,space)
+        if (self.search_anchor and not same_control(self.search_anchor,focus)
+                and not self.refreshed_search(job,search,focus)):
+            if wait:=self.waiting("search_box"):
+                return wait
+            if not focus:
+                return await self.use_pixels(job,frame,space,"search_box",self.search_anchor)
+            self.end(job,"field_changed")
         if len(search)!=1:
-            return None
+            # The native tree can temporarily omit the editor while the
+            # focused control still exposes the original identity.
+            if (not search and self.search_anchor and locator._same_control(self.search_anchor,focus)
+                    and field_proof.search_editor(focus,job) and visible(job,focus)):
+                search=[focus]
+            elif self.search_anchor or self.search:
+                self.end(job,"field_changed")
+            else:
+                return None
         el=search[0]
         self.progress(job,"search_box","正在定位应用内搜索框")
         if not same_control(el,focus):
             if wait:=self.waiting("search_box"):
                 return wait
             label=el["name"] if self.plain_search else "搜索框"
-            return self.pick(job,frame,space,el,label,"search_box")
+            self.search_anchor=el
+            if picked:=self.pick(job,frame,space,el,label,"search_box"):
+                return picked
+            self.end(job,"field_changed")
         if not field_proof.search_editor(focus,job) or "query" in self.used:
-            return None
+            self.end(job,"field_changed")
         self.search=el
         self.progress(job,"query","搜索框已定位，只查找指定对象")
         ticket=await field_proof.before(job,a.item)
         if not ticket:
-            return None
+            return await self.use_pixels(job,frame,space,"search_box",el)
         ticket.lookup=True
         try:
             if not ticket.matches(job,focus,a.item):

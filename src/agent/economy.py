@@ -122,6 +122,7 @@ class Planner:
     async def stream(self, messages, *, images=(), max_tokens=600, **kwargs):
         self.job.chosen_control=None
         self.job.repaired_target=""
+        self.job.field_batch=""
         if getattr(self.job,"back_once",False):
             self.job.back_once=False
             yield "press escape\n"
@@ -140,7 +141,14 @@ class Planner:
         if path:
             batch=await path.next_step(self.job,self.job.brain.ring.newest(),self.coordinate_space)
             if batch:
-                if not batch.startswith(("wait ","done ")):
+                if batch.startswith("wait "):
+                    self.job.field_batch="probe"
+                    counts=self.job.decisions
+                    counts["field_polls"]=counts.get("field_polls",0)+1
+                elif batch.startswith("done "):
+                    self.job.field_batch="done"
+                else:
+                    self.job.field_batch=path.awaiting
                     self.job.decisions["local_steps"]+=1
                 yield batch
                 return

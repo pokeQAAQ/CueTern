@@ -128,6 +128,9 @@ class Work:
         self.strategy=None
         self.planning=None
         self.field_session=None
+        self.field_offer=None
+        self.field_index=None
+        self.field_reply=""
         self.bound_app=None
         self.close_hint=None
         self.field_stamp=0
@@ -167,6 +170,10 @@ class Work:
             incoming=app_windows.complete_close(previous,incoming) or incoming
         self.utterance=incoming
         self.mode=command(incoming) if incoming else "continue"
+        if self.field_offer or self.field_reply or status in {"partial","asked"}:
+            import field_choice
+            if field_choice.respond(self,dialog,msg):
+                return
         if (self.field_session and not self.mode and incoming and dialog.live and msg.get("live") is True
                 and status in {"partial","paused","unverified"} and not dialog.restored
                 and not msg.get("point") and not self.local_choice and not dialog.after_stop):

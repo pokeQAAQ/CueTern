@@ -29,6 +29,7 @@ DPAPI 不能阻止同一 Windows 账户下的其他进程读取和解密文件�
 正式客户端不保存对局录像。开发用的在线验收脚本需要显式运行，写入指定的新目录。启用 `--record` 时只截取该脚本建好的独立游戏浏览器，从搜索开始，无音轨、无桌面录像。正常结算后只保留核实获胜且通过视频检查的 MP4。测试日志单独保留。断电或进程被强制终止时可能留下临时文件。不要上传私人诊断目录。
 
 - 对明确要求在指定应用、指定对象下发送的短文字，声燕可能直接操作真实的发送按钮。需要核对目标标题、空编辑框、输入原文和按钮。操作已发出但结果不明时不自动重发。屏幕出现内容不能证明对方已收到。请只在有权操作的环境中使用。
+- 遇到同名匹配项，只有当前任务能使用这次选择。候选控件标识、位置和头像缩略图的摘要只在内存中用于复核，重启后失效。问题和用户回答仍可能出现在本机加密任务历史中。「随便选一个」会选最上面的已核实匹配项，重要消息请明确指定对象。
 
 - 部分自绘窗口会使用本机截图和文字识别，检查时可能读到聊天历史。核对用的局部图像只在内存中使用。恢复记录含用户指令、应用名、触发时间和结果标记，使用当前 Windows 用户的 DPAPI 加密。另行要求核对上次发送结果时，仅检查近期记录与可见窗口，不会打开应用或发送。请勿分享恢复记录。
 
@@ -45,6 +46,8 @@ DPAPI 不能阻止同一 Windows 账户下的其他进程读取和解密文件�
 发现安全问题时，请在 GitHub 仓库的 Security 页面使用私密报告功能。如该功能不可用，请先联系维护者安排私密沟通。公开 Issue 只写脱敏复现步骤和版本号。不要公开漏洞利用细节、任务存档、真实屏幕内容或账户信息。
 
 ## English summary
+
+Same-name choices expire after two minutes. Control identities, list positions and avatar fingerprints stay in memory. The question and reply may appear in encrypted task history. Saying **随便选一个** selects the top verified match and can lead to a real submission.
 
 The desktop app processes microphone audio and generates short task titles locally. Recognized text, context and screenshots may be sent to DeepSeek for visual tasks, including preview. Keep unrelated and sensitive material off screen. Use your own key. Windows DPAPI protects the key and the latest checkpoint at rest for the current account. A process running under that account can still decrypt them. Remove a key in settings and separately revoke exposed keys with the provider.
 
