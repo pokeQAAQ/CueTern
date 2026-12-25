@@ -13,12 +13,20 @@ static class PanelLayouts {
     [STAThread] public static int Main(string[] args){
         try{
             var app=new Application();
-            Fluent.Load(args[0]=="dark");
+            GlassTheme.Load(args[0]=="dark");
             PanelApp.ValidatePalette();
+            if(args.Length==4){
+                foreach(string item in new[]{"bar","panel"}){
+                    if(args[2]!="all" && args[2]!=item)continue;
+                    PanelApp.RenderReel(Path.Combine(args[3],args[0]+"-"+item),item=="bar");
+                    Console.WriteLine("{0} {1} sequence rendered",args[0],item);
+                }
+            }
             int count=0;
             foreach(int scale in new[]{100,125,150,200}){
                 string slug=args[0]+"-"+scale;
-                count+=PanelApp.LayoutSuite(scale/100.0,slug,args.Length>1?Path.Combine(args[1],slug):null);
+                PanelApp.MotionChecks(scale/100.0,slug);
+                count+=PanelApp.LayoutSuite(scale/100.0,slug,args.Length==2?Path.Combine(args[1],slug):null);
             }
             Console.WriteLine("{0} layout checks: {1} states at 100%, 125%, 150%, 200%",args[0],count);
             GC.KeepAlive(app);
@@ -121,15 +129,15 @@ sealed partial class PanelApp {
         Inspect("compact-call","MiniLabel","MiniLevels","MiniCallTime","Expand","MiniMute","MiniEnd");
         Dock(false);
         Inspect("calling","CallTitle","CallTime","Mute","Hangup","Input","Pin");
-        var signal=Get<StackPanel>("Signal");
-        var peak=(Border)signal.Children[11];
-        double idleHeight=peak.Height;
+        var signal=Get<Canvas>("Signal");
+        var peak=(System.Windows.Shapes.Path)signal.Children[0];
+        double idleHeight=peak.Data.Bounds.Height;
         speaking=true;Transcript("整理一下这周的会议");CallStatus();SetMeter(.36);
         Inspect("listening","Signal","CallTitle","Transcript","Input","Mute","Hangup");
-        Check(peak.Height!=idleHeight,"level did not reach voice indicator");
+        Check(peak.Data.Bounds.Height>idleHeight,"level did not reach voice indicator");
         speaking=false;muted=true;IdleTranscript();Update();
         Inspect("muted","Mute","Hangup","Input","Pin");
-        Check(peak.Height==4,"muted signal still active");
+        Check(peak.Data.Bounds.Height<=1,"muted signal still active");
         Check(AutomationProperties.GetName(Btn("Mute"))=="解除静音","incorrect mute action");
         muted=false;fresh=false;active=true;
         State("实操中","Accent");Progress("正在查看屏幕",true);

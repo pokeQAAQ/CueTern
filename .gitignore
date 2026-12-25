@@ -48,6 +48,7 @@ node_modules/
 *.webp
 *.png
 !assets/cuetern.png
+!assets/flight.png
 !docs/images/start.png
 !docs/images/compact-ready.png
 !docs/images/compact-call.png

@@ -6,6 +6,10 @@ Run `.\scripts\check-layout.ps1` from the source checkout for offline WPF checks
 
 Add `-Render` to write PNGs into `.build/layouts/<theme>-<scale>`. Inspect text, icon edges and clipping in addition to the automatic checks. A rendered layout cannot establish which hardware is active, how an actual monitor handles scaling changes or how well speech is recognized.
 
+The suite also advances a deterministic animation clock. It checks reversal, drag cancellation, docking at the edges, droplet separation, click targets, hidden visual layers and the path with animation disabled. To inspect frames, run `.\scripts\check-layout.ps1 -Motion bar` or `-Motion panel`. Use `-Motion all` for both. Each produces numbered PNGs at 30 frames per second under `.build/motion` in both themes, with fictional content and a generated background. The production client does not record these sequences.
+
+On a Windows desktop, separately check a busy background under the panel, both docking edges, the settings back button and shutdown. Check that disabling transparency leaves an opaque base and that disabling animations makes the transition immediate. Restore personal preferences after a manual test.
+
 The standard `.\scripts\test.ps1` also runs this suite. It builds an isolated installation and runs the panel with its fixture worker through `--check`. Pass `--check --dark` to that isolated client for the dark variant. To render the installer after building, run `.build\CueTern-Setup-x64.exe --preview <new-png-path>` or use `--preview-dark` with a separate path. Preview uses a placeholder install folder and writes a new image without installing.
 
 ## Application lookup and interruption checks

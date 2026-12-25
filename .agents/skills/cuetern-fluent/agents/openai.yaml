@@ -1,4 +1,0 @@
-interface:
-  display_name: "声燕 · Fluent 2 桌面设计"
-  short_description: "设计和验证声燕的 Windows 浮条、通话控件、侧栏和应用图标"
-  default_prompt: "用 $cuetern-fluent 检查声燕的界面改动，并验证通话和打字时的布局。"

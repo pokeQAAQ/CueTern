@@ -38,9 +38,10 @@ sealed partial class PanelApp {
         return "…"+s.Substring(start);
     }
     void ConnectSettings(){
-        var mark=Fluent.Brand(112);
-        Get<Image>("MiniMark").Source=Get<Image>("SettingsMark").Source=Get<Image>("HeroMark").Source=mark;
-        w.Icon=mark;
+        Get<Image>("SettingsMark").Source=GlassTheme.Brand(120);
+        Get<Image>("MiniMark").Source=GlassTheme.Brand(144,"flight.png");
+        Get<Image>("FlightMark").Source=GlassTheme.Brand(360,"flight.png");
+        w.Icon=Get<Image>("SettingsMark").Source;
         On("KeyEdit",delegate{
             keyEditing=!keyEditing;removePending=false;Get<PasswordBox>("KeyEntry").Clear();
             KeyStatus();if(keyEditing)Get<PasswordBox>("KeyEntry").Focus();

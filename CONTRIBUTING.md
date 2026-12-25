@@ -4,7 +4,7 @@ CueTern targets 64-bit Windows. Issues and pull requests are welcome in Chinese 
 
 ## Windows interface
 
-For changes to the overlay, settings or installer, see the project skill at `.agents/skills/cuetern-fluent/SKILL.md` in the source checkout. Share the brushes and controls in `src/ui/Fluent.cs` and `Fluent.xaml`. Include light and dark examples from `.\scripts\check-layout.ps1 -Render` when they help reviewers. Use generated tasks for screenshots.
+For changes to the overlay, settings or installer, see the project skill at `.agents/skills/cuetern-apple/SKILL.md` in the source checkout. Share the brushes and controls in `src/ui/GlassTheme.cs` and `Glass.xaml`. Include light and dark examples from `.\scripts\check-layout.ps1 -Render` when they help reviewers. For motion changes, run `.\scripts\check-layout.ps1 -Motion all` to inspect the transition frames. Use generated tasks for screenshots.
 
 ## Build
 

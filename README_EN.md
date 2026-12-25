@@ -7,9 +7,9 @@
 
 Start a call once. Speak a task, interrupt it, change your mind, or answer a question without pressing Send. You can also type a follow-up at any time. The current interface and command vocabulary focus on Mandarin Chinese.
 
-Click the bird for the full panel or drag it to dock the overlay on either side. CueTern reads your Windows app theme at startup. [See both light and dark views](docs/brand.md).
+Click the bird for the full panel or drag it to dock the overlay on either side. Click or drag the mode switch to choose preview or live control. The call button splits into separate mute and hang-up controls. CueTern reads your Windows app theme at startup. [See both light and dark views](docs/brand.md).
 
-<p align="center"><img src="docs/images/compact-progress.png" width="408" alt="An active task with a short title, elapsed time and current action"></p>
+<p align="center"><img src="docs/images/compact-progress.png" width="400" alt="An active task with a short title, elapsed time and current action"></p>
 
 The overlay summarizes your request locally and shows elapsed time and the current step. Ask **现在做到哪一步了** during a call to hear progress and let the task carry on. New, verified progress extends the planning window automatically. An explicit pause or stop stays in effect.
 

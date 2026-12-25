@@ -14,6 +14,7 @@ using System.Web.Script.Serialization;
 using System.Windows;
 using System.Windows.Controls;
 using System.Windows.Markup;
+using System.Windows.Media.Animation;
 using System.Windows.Media;
 using System.Windows.Media.Imaging;
 using Dictionary=System.Collections.Generic.Dictionary<string,object>;
@@ -40,7 +41,7 @@ sealed class Setup {
         if(test)return;
         using(var s=Resource("Setup.xaml"))w=(Window)XamlReader.Load(s);
         Element<TextBlock>("Version").Text=Version+"  ·  Windows x64";
-        var image=Fluent.Brand(168);
+        var image=GlassTheme.Brand(168);
         Element<Image>("Mark").Source=image;w.Icon=image;
         SelectFolder(Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.LocalApplicationData),"Programs","CueTern"));
         Element<Button>("Browse").Click+=delegate{
@@ -90,7 +91,15 @@ sealed class Setup {
         if(number<0)problem=text;
         if(test)return;
         w.Dispatcher.Invoke(new Action(delegate{
-            if(number>=0)Element<ProgressBar>("Bar").Value=number;
+            if(number>=0){
+                var bar=Element<ProgressBar>("Bar");
+                double from=bar.Value;
+                bar.Value=number;
+                if(GlassTheme.Animations && number>from)bar.BeginAnimation(ProgressBar.ValueProperty,
+                    new DoubleAnimation(from,number,TimeSpan.FromMilliseconds(210)){
+                        EasingFunction=new CubicEase{EasingMode=EasingMode.EaseOut},FillBehavior=FillBehavior.Stop
+                    });
+            }
             var label=Element<TextBlock>("Status");
             label.Foreground=(Brush)w.FindResource(number<0?"DangerInk":"Secondary");
             label.Text=text;label.ToolTip=text;
@@ -266,7 +275,7 @@ sealed class Setup {
         if(args.Length!=0 && !preview)return 2;
         try{
             var app=new Application();
-            Fluent.Load(preview?(bool?)(args[0]=="--preview-dark"):null);
+            GlassTheme.Load(preview?(bool?)(args[0]=="--preview-dark"):null);
             var setup=new Setup(false);
             if(preview){
                 setup.w.ShowActivated=false;setup.w.ShowInTaskbar=false;

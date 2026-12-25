@@ -1,0 +1,4 @@
+interface:
+  display_name: "声燕 · Apple 风格桌面界面"
+  short_description: "设计声燕的磨砂玻璃、声纹、手势动效和中文排版，并验证 Windows 实际交互"
+  default_prompt: "使用 $cuetern-apple 优化声燕的浮条与侧栏，检查控件分合、减少动效和语音打断。"

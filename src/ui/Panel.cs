@@ -79,7 +79,9 @@ sealed partial class PanelApp {
     void Progress(string text,bool step=false,bool prompt=false){
         choiceHint=prompt;
         string line=step?stepCount+text:text;
+        bool changed=Label("Progress").Text!=line;
         Label("Progress").Text=line; Label("Progress").ToolTip=line;
+        if(changed && line.Length>0 && active)Enter(Label(mini?"MiniTaskStep":"Progress"),0,4,190);
         RefreshInfo();
         if(active){
             if(taskStage!=text){taskStage=text;stageAge.Restart();}
@@ -111,7 +113,9 @@ sealed partial class PanelApp {
         var field=Get<TextBox>("MiniInput");
         bool hasText=input.Text.Length>0;
         bool activity=(active || Briefing()) && !stopping && !speaking && !pointing && !hasText && !field.IsKeyboardFocused;
+        bool entering=activity && Get<Grid>("MiniActivity").Visibility!=Visibility.Visible;
         Show("MiniActivity",activity);
+        if(entering && mini)Enter(Get<Grid>("MiniActivity"),-6,0,215);
         Show("MiniLabel",!activity && !hasText && (!field.IsKeyboardFocused || pointing));
         bool callLine=inCall && connected && !activity && !hasText && !pointing && !field.IsKeyboardFocused;
         Show("MiniLevels",callLine && !muted);
@@ -174,23 +178,24 @@ sealed partial class PanelApp {
         Show("MiniReceipt",true);Dock(true);Get<ScrollViewer>("ReceiptScroll").ScrollToTop();
     }
     void Update(){
+        CaptureCallChange();
         if(checkId!=0 && !settings)CancelCheck();
         bool hasText=input.Text.Trim().Length>0;
         bool busy=active || paused || waiting;
         bool canReplay=replay && !live && !hasText && !busy;
         Show("Empty",messages.Children.Count==0);
-        Show("Example1",!inCall);Show("Example2",!inCall);
+        Show("Suggestions",!inCall);Show("Signal",inCall);Show("FlightMark",!inCall);
         Show("CallExample",inCall && !muted);
         Show("Hint",input.Text.Length==0);
         Label("Hint").Text=inCall?(waiting?"也可以打字回答":busy?"输入新的要求":"也可以打字，按 Enter 发送"):
             assisting?"告诉我下一步，或说「你自己处理」":waiting?"输入回答，或点选上面的选项":fresh?"输入任务，按 Enter 发送":"补充要求，或直接说新任务";
         Label("Greeting").Text=inCall?(muted?"麦克风已静音":connected?"我在听":"正在接通…"):"想让我做什么？";
-        Label("Intro").Text=inCall?(muted?"可以打字，解除静音后接着说":!connected?"正在连接本机麦克风":live?"说完就开始，随时插话就能改":"随时插话改要求，预演不会操作电脑"):live?"点麦克风直接说，也可以在下方打字":"预演只看屏幕，不操作鼠标和键盘";
+        Label("Intro").Text=inCall?(muted?"可以打字，解除静音后接着说":!connected?"正在连接本机麦克风":live?"说完就开始，随时插话就能改":"随时插话改要求，预演不会操作电脑"):live?"点通话直接说，随时插话改要求":"预演只看屏幕，不操作鼠标和键盘";
         ArrangeComposer();
         Show("CallCard",inCall);
         Show("Mic",!inCall);
         Show("MiniMic",!inCall && !pointing);
-        Show("Shortcut",!inCall && !busy && !canReplay && !hasText);
+        Show("Shortcut",!inCall && !busy && !canReplay && !hasText && !shortPanel);
         Show("Stop",busy);
         Show("MiniStop",busy && !pointing);
         Show("MiniMute",inCall);
@@ -211,7 +216,7 @@ sealed partial class PanelApp {
         Get<CheckBox>("LongMode").IsEnabled=!active && !stopping;
         Show("PlanBar",!fresh);
         Show("Details",details && !fresh);
-        Show("Settings",settings);
+        Show("Settings",settings);Show("SheetTitle",settings);Show("Identity",!settings);
         if(!settings){Get<PasswordBox>("KeyEntry").Clear();removePending=false;}
         else if(active || inCall || stopping)KeyStatus();
         RefreshLayers();
@@ -226,7 +231,8 @@ sealed partial class PanelApp {
         Btn("Stop").IsEnabled=!stopping; Btn("MiniStop").IsEnabled=!stopping;
         if(inCall)CallStatus();
         MiniStatus();
-        if(mini && w.Width!=CompactWidth())Dock(true);
+        if(mini && Math.Abs(w.Width-CompactWidth())>.75)Dock(true);
+        PresentChanges(hasText);
     }
     void Add(string text,bool user=false,bool question=false,System.Collections.IEnumerable choices=null,bool spoken=false){
         if(String.IsNullOrWhiteSpace(text))return;
@@ -243,17 +249,17 @@ sealed partial class PanelApp {
             DisableChoices();
             pendingQuestion=body;
             body.Children.Add(new TextBlock{Text=assisting?"一起操作":"等你回答",FontSize=12,
-                Foreground=Paint("AccentInk"),FontWeight=FontWeights.SemiBold,Margin=new Thickness(0,0,0,4)});
+                Foreground=Paint("AccentInk"),FontWeight=FontWeights.Medium,Margin=new Thickness(0,0,0,4)});
         }
-        var t=new TextBlock{Text=text,Foreground=Paint("Ink"),FontSize=14,TextWrapping=TextWrapping.Wrap,LineHeight=21};
+        var t=new TextBlock{Text=text,Foreground=Paint(user?"OnAccent":"Ink"),FontSize=14,TextWrapping=TextWrapping.Wrap,LineHeight=21};
         var menu=new ContextMenu();
-        var copy=new MenuItem{Header="复制内容"};
+        var copy=new MenuItem{Header="复制内容",Style=(Style)w.FindResource("CopyItem")};
         copy.Click+=delegate{try{Clipboard.SetText(text);}catch{Progress("剪贴板暂不可用");}};
         menu.Items.Add(copy);t.ContextMenu=menu;
         if(user && spoken){
             var line=new DockPanel();
             line.Children.Add(new System.Windows.Shapes.Path{Style=(Style)w.FindResource("GlyphSmall"),
-                Data=Symbol("WaveShape"),Stroke=Paint("AccentInk"),StrokeThickness=2,
+                Data=Symbol("WaveShape"),Stroke=Paint("OnAccent"),StrokeThickness=2,
                 VerticalAlignment=VerticalAlignment.Top,Margin=new Thickness(0,3,8,0)});
             AutomationProperties.SetName(t,"语音 · "+text);
             line.Children.Add(t);body.Children.Add(line);
@@ -275,13 +281,14 @@ sealed partial class PanelApp {
                 body.Children.Add(b);
             }
         }
-        var bubble=new Border{Background=Paint(user?"Tint":"Panel"),
-            CornerRadius=user?new CornerRadius(12,12,4,12):new CornerRadius(12,12,12,4),
-            BorderBrush=Paint(user?"SoftLine":"Divider"),BorderThickness=new Thickness(1),
+        var bubble=new Border{Background=Paint(user?"BlueLens":"Sheet"),
+            CornerRadius=user?new CornerRadius(18,18,6,18):new CornerRadius(18,18,18,6),
+            BorderBrush=Paint("Rim"),BorderThickness=new Thickness(1),
             Padding=new Thickness(12,10,12,10),MaxWidth=question?340:304,
             Margin=new Thickness(0,0,0,10),HorizontalAlignment=question?HorizontalAlignment.Stretch:user?HorizontalAlignment.Right:HorizontalAlignment.Left,Child=body};
         if(!user && !question)bubble.Tag=id;
         messages.Children.Add(bubble);
+        if(!mini && !settings && !details)Enter(bubble,user?9:-7,9,240);
         if(messages.Children.Count>60)messages.Children.RemoveAt(0);
         Show("Empty",false);Show("Scroll",!settings && !(details && !fresh));
         QueueLatest();
@@ -303,27 +310,37 @@ sealed partial class PanelApp {
         }
         activeChoices.Clear();
     }
-    double CompactWidth(){return pointing?(inCall?268:196):(active || Briefing())?(inCall?408:364):receipt?368:inCall && (paused || waiting || input.Text.Length>0)?360:324;}
+    double CompactWidth(){return pointing?(inCall?268:196):(active || Briefing())?(inCall?PanelWidth:364):receipt?368:inCall && (paused || waiting || input.Text.Length>0)?360:324;}
+    double DockY(Rect area,double height,double offset){
+        return Math.Max(area.Top,Math.Min(area.Bottom-height,top-offset));
+    }
     void Dock(bool fold){
         var area=SystemParameters.WorkArea;
         bool changed=fold!=mini;
+        CancelFold();
+        if(changed)EndDrops();
         mini=fold;Show("Full",!fold);Show("Mini",fold);
         if(!fold && receipt)HideReceipt();
-        var corner=new CornerRadius(fold?(receipt?18:28):16);
-        Get<Border>("Shadow").CornerRadius=Get<Border>("Surface").CornerRadius=corner;
-        Get<Border>("Surface").Background=Paint(fold?"Panel":"Canvas");
-        w.Width=fold?CompactWidth():PanelWidth;
+        double width=fold?CompactWidth():PanelWidth;
         double extra=0;
         if(fold && receipt){
             var card=Get<Border>("MiniReceipt");
             card.MaxHeight=Math.Min(264,Math.Max(64,area.Height-CompactHeight-16));
-            card.Measure(new Size(w.Width-38,Double.PositiveInfinity));
+            card.Measure(new Size(width-38,Double.PositiveInfinity));
             extra=Math.Ceiling(card.DesiredSize.Height);
         }
-        w.Height=fold?CompactHeight+extra:Math.Min(area.Height-12,PanelHeight);
-        w.Left=left?area.Left+4:area.Right-w.Width-4;
-        w.Top=Math.Max(area.Top,Math.Min(area.Bottom-w.Height,top-(fold?extra:(w.Height-CompactHeight)*.5)));
-        if(test)w.Left=w.Top=-20000;
+        double height=fold?CompactHeight+extra:Math.Min(area.Height-12,PanelHeight);
+        double x=left?area.Left+4:area.Right-width-4;
+        double y=DockY(area,height,fold?extra:(height-CompactHeight)*.5);
+        if(test)x=y=-20000;
+        arranging=true;
+        try{
+            if(test || !w.IsVisible || !Backdrop.MovePanel(handle,new Rect(x,y,width,height)) ||
+                Math.Abs(w.Width-width)>.75 || Math.Abs(w.Height-height)>.75){
+                w.Width=width;w.Height=height;w.Left=x;w.Top=y;
+            }
+        }finally{arranging=false;}
+        SetFrame();
         if(!fold){FitHeight(w.Height);if(changed){SignalLevel(0);QueueLatest();}}
         if(fold && changed && waiting && !receipt && last!=""){
             Receipt(last,true,activeChoices);
@@ -353,6 +370,10 @@ sealed partial class PanelApp {
         }
     }
     IntPtr Hook(IntPtr h,int msg,IntPtr a,IntPtr b,ref bool handled){
+        if(glass!=null){
+            if(msg==0x0047 || msg==0x0006 || msg==0x02E0)AlignGlass();
+            if(msg==0x001A || msg==0x031E)w.Dispatcher.BeginInvoke(new Action(RefreshMaterial));
+        }
         if(msg==0x0006 && (a.ToInt64()&65535)!=0)Remember(b);
         if((msg==0x0312 && a.ToInt32()==Hotkey) || msg==0x8041){
             handled=true;w.Dispatcher.BeginInvoke(new Action(Wake));
@@ -411,7 +432,7 @@ sealed partial class PanelApp {
         Pause();
         live=enable;
         if(inCall)Write(new{op="call_mode",call=callId,live=live});
-        Progress(enable?"已开启实操，将控制鼠标和键盘":"仅预演，不会操作鼠标或键盘");
+        if(fresh && !inCall)Help();else Progress(enable?"已开启实操，将控制鼠标和键盘":"仅预演，不会操作鼠标或键盘");
         Update();
     }
     void Manual(){
@@ -506,7 +527,10 @@ sealed partial class PanelApp {
         unknown=calls=zooms=thoughts=searches=fetches=0;tokens=inTok=outTok=reasoning=0;Usage();elapsed.Reset();Label("Clock").Text="";
         input.Clear();if(!inCall)input.Focus();State(ready?"就绪":"正在启动","Positive");Help();IdleTranscript();Update();
     }
-    void Help(){Progress(inCall?"":(hotkey || test?"Ctrl + Alt + 空格 唤起   ·   ":"")+"双按 Esc 停止");}
+    void Help(){
+        Progress("");
+        Btn("HelpButton").ToolTip=(hotkey || test?"Ctrl + Alt + 空格唤起，":"")+"双按 Esc 停止。查看设置与隐私";
+    }
     void Receive(Dict e){
         string kind=(string)e["event"];
         if(kind=="mic_check"){
@@ -728,7 +752,20 @@ sealed partial class PanelApp {
         pointing=true;pinTime.Restart();
         Update();Dock(true);BackTo(target);Label("MiniLabel").Text="指位置  3";
     }
+    double meterValue;
     void SetMeter(double value){
+        if(muted || !connected || Double.IsNaN(value))value=0;
+        value=Math.Max(0,Math.Min(1,value));
+        if(!Animated || value==0 && (meterValue==0 || muted || !connected)){
+            tracks.Remove("level");DrawLevel(value);return;
+        }
+        double from=meterValue;
+        Transition("level",value>from?72:118,delegate(double t){
+            DrawLevel(Mix(from,value,Ease(t)));
+        });
+    }
+    void DrawLevel(double value){
+        meterValue=value;
         SignalLevel(value);
         int i=0;
         foreach(Border bar in Get<StackPanel>("Levels").Children){
@@ -797,6 +834,7 @@ sealed partial class PanelApp {
         reconnecting=false;lastVoiceHint="";
         inCall=connected=speaking=muted=interruptedWork=resumeMuted=resumeAfterBrief=false;
         callId=callTurn=ignoredTurn=0;
+        tracks.Remove("level");meterValue=0;
         deferred=null;
         CancelReading();callClock.Reset();
         if(mini)Dock(true);
@@ -847,7 +885,7 @@ sealed partial class PanelApp {
         if(action=="fold" || action=="expand" || action=="left" || action=="right"){
             if(action=="left" || action=="right")left=action=="left";
             if(pointing)TogglePin();
-            Dock(action=="fold" || (mini && action!="expand"));Update();
+            ChangeDock(action=="fold" || (mini && action!="expand"));Update();
             if(interruptedWork && !waiting && !stopRequested){
                 if(active || stopping){e["action"]="resume";deferred=e;}
                 else if(paused)Submit(true,null,"");
@@ -981,7 +1019,7 @@ sealed partial class PanelApp {
     }
     void Wire(){
         ConnectSettings();
-        MakeMeters();
+        MakeMeters();WireMotion();
         Get<CheckBox>("ReadQuestions").IsChecked=!test;
         Get<CheckBox>("ReadQuestions").Unchecked+=delegate{CancelReading();};
         On("MicCheck",TestMic);
@@ -997,9 +1035,9 @@ sealed partial class PanelApp {
                 else if(Keyboard.Modifiers==(ModifierKeys.Control|ModifierKeys.Shift)){e.Handled=true;Hangup();}
             }
         };
-        On("Fold",delegate{Dock(true);BackTo(target);});
-        On("Expand",delegate{if(pointing)TogglePin();else {Dock(false);BackTo(target);}});
-        On("Side",delegate{left=!left;Dock(false);BackTo(target);});
+        On("Fold",delegate{ChangeDock(true);BackTo(target);});
+        On("Expand",delegate{if(pointing)TogglePin();else {ChangeDock(false);BackTo(target);}});
+        On("Side",delegate{left=!left;Dock(false);Enter(Get<Border>("Surface"),left?-10:10,0,230);BackTo(target);});
         On("Exit",w.Close);
         On("PreviewMode",delegate{Mode(false);});
         On("LiveMode",delegate{Mode(true);});
@@ -1019,7 +1057,7 @@ sealed partial class PanelApp {
         var compactInput=Get<TextBox>("MiniInput");
         compactInput.PreviewMouseLeftButtonDown+=delegate{CancelReading();if(active)Pause();};
         compactInput.GotKeyboardFocus+=delegate{Get<Border>("Surface").BorderBrush=Paint("Accent");MiniStatus();if(active && !test)Pause();};
-        compactInput.LostKeyboardFocus+=delegate{Get<Border>("Surface").BorderBrush=Paint("Edge");MiniStatus();};
+        compactInput.LostKeyboardFocus+=delegate{Get<Border>("Surface").BorderBrush=Brushes.Transparent;MiniStatus();};
         compactInput.PreviewKeyDown+=delegate(object s,KeyEventArgs e){
             if(e.Key==Key.Escape){Keyboard.ClearFocus();BackTo(target);e.Handled=true;}
             if(e.Key!=Key.Return)return;
@@ -1038,10 +1076,8 @@ sealed partial class PanelApp {
         };
         input.PreviewMouseLeftButtonDown+=delegate{CancelReading();Pause();};
         input.GotKeyboardFocus+=delegate{
-            Get<Border>("Composer").BorderBrush=Paint("Accent");
             if(active && Keyboard.IsKeyDown(Key.Tab) && !test)Pause();
         };
-        input.LostKeyboardFocus+=delegate{Get<Border>("Composer").BorderBrush=Paint("Edge");};
         input.PreviewKeyDown+=delegate(object s,KeyEventArgs e){
             if(e.Key==Key.Return && Keyboard.Modifiers!=ModifierKeys.Shift){
                 e.Handled=true;
@@ -1050,7 +1086,7 @@ sealed partial class PanelApp {
         };
         Get<DockPanel>("Header").MouseLeftButtonDown+=delegate(object s,MouseButtonEventArgs e){
             if(e.ButtonState!=MouseButtonState.Pressed)return;
-            if(e.ClickCount==2){Dock(true);BackTo(target);return;}
+            if(e.ClickCount==2){ChangeDock(true);BackTo(target);return;}
             if(active)Pause();
             w.DragMove();
             var work=SystemParameters.WorkArea;
@@ -1072,6 +1108,7 @@ sealed partial class PanelApp {
         };
         w.SourceInitialized+=delegate{Init();};
         w.Loaded+=delegate{
+            if(!test)OpenGlass();
             timer.Start();
             if(test){
                 var timeout=new DispatcherTimer{Interval=TimeSpan.FromSeconds(45)};
@@ -1081,7 +1118,7 @@ sealed partial class PanelApp {
             try{Start();}catch(Exception e){Failed(e.Message);}
         };
         w.Closing+=delegate{
-            closing=true;timer.Stop();CancelReading();
+            closing=true;timer.Stop();CloseGlass();CancelReading();
             if(hotkey)UnregisterHotKey(handle,Hotkey);
             if(worker!=null){
                 try{
@@ -1492,7 +1529,7 @@ sealed partial class PanelApp {
                     return;
                 }
                 var app=new Application();
-                Fluent.Load(test?(bool?)(Array.IndexOf(args,"--dark")>=0):null);
+                GlassTheme.Load(test?(bool?)(Array.IndexOf(args,"--dark")>=0):null);
                 var panel=new PanelApp(test,!test && Array.IndexOf(args,"--full")<0);
                 app.Run(panel.w);
                 GC.KeepAlive(single);

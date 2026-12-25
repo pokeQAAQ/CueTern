@@ -42,7 +42,7 @@ sealed partial class PanelApp {
     void RefreshButtons(bool typing){
         Chosen("LiveMode",live);Chosen("PreviewMode",!live);
         var mic=Btn("Mic");
-        mic.Background=Paint(typing?"Layer":"Accent");
+        mic.Background=Paint(typing?"IceLens":"BlueLens");
         mic.Foreground=Paint(typing?"AccentInk":"OnAccent");
         mic.Padding=new Thickness(typing?8:12,0,typing?8:12,0);
         Show("MicLabel",!typing);
@@ -57,7 +57,7 @@ sealed partial class PanelApp {
         if(Label("PlanCount").Text.Length>0)plan+=" · "+Label("PlanCount").Text;
         Named(Btn("PlanBar"),(details?"收起步骤 · ":"查看步骤 · ")+plan);
         Btn("PlanBar").ToolTip=details?"返回对话":plan+" · 展开步骤";
-        Get<IconPath>("PlanArrow").RenderTransform=details?new RotateTransform(180):Transform.Identity;
+        UpdateSegment();
     }
     void ArrangeComposer(){
         // An empty call needs only one row. A typed draft gets its own line
@@ -129,25 +129,23 @@ sealed partial class PanelApp {
         Btn("Mute").IsEnabled=Btn("MiniMute").IsEnabled=connected || muted;
         Btn("Mute").ToolTip=Btn("MiniMute").ToolTip=muted?"解除静音 · Ctrl + M":"静音，保留当前任务 · Ctrl + M";
         Btn("Mute").Foreground=Btn("MiniMute").Foreground=Paint(muted?"DangerInk":"AccentInk");
-        Btn("MiniMute").Background=Paint(muted?"Rose":"Tint");
-        Get<Border>("CallCard").Background=Paint(muted?"Layer":"Tint");
+        Btn("MiniMute").Background=Paint(muted?"Rose":"IceLens");
+        Get<Border>("CallCard").Background=Paint(muted?"Tray":"IceLens");
         Label("CallTitle").Foreground=Paint(muted?"Secondary":"AccentInk");
     }
 
-    // A fixed silhouette at rest. Only real level events change the shape.
-    // No audio polling or animation clock is needed when the panel is idle.
-    static readonly int[] Envelope={
-        4,6,10,16,22,14,8,12,22,38,56,68,48,30,18,10,14,24,38,52,42,28,16,8,12,20,16,10,6,4,4
-    };
+    // The large waveform has three translucent, phase-offset ribbons. Its
+    // amplitude is set by the same audio level as both five-bar meters.
     void MakeMeters(){
-        for(int i=0;i<Envelope.Length;i++){
-            double distance=Math.Abs(i-15)/15.0;
-            Get<StackPanel>("Signal").Children.Add(new Border{
-                Width=4,Height=Envelope[i],CornerRadius=new CornerRadius(2),
-                Margin=new Thickness(2,0,2,0),VerticalAlignment=VerticalAlignment.Center,
-                Background=Paint(i<10?"Ocean":i<16?"Accent":i<21?"Wave":"Aqua"),
-                Opacity=1-distance*distance*.68
-            });
+        var signal=Get<Canvas>("Signal");
+        for(int i=0;i<3;i++){
+            var gradient=new LinearGradientBrush{StartPoint=new Point(0,.6),EndPoint=new Point(1,.4)};
+            string[] colors=i==0?new[]{"Ocean","Accent","Aqua"}:
+                i==1?new[]{"Aqua","Wave","Ocean"}:new[]{"Wave","Aqua","Ocean"};
+            for(int j=0;j<3;j++)gradient.GradientStops.Add(
+                new GradientStop(((SolidColorBrush)Paint(colors[j])).Color,j*.5));
+            gradient.Freeze();
+            signal.Children.Add(new IconPath{Fill=gradient,Stroke=gradient,StrokeThickness=1,Opacity=.5+.12*i});
         }
         foreach(string name in new[]{"Levels","MiniLevels"})for(int i=0;i<5;i++)
             Get<StackPanel>(name).Children.Add(new Border{
@@ -156,29 +154,38 @@ sealed partial class PanelApp {
             });
     }
     void SignalLevel(double value){
-        if(mini || settings || messages.Children.Count>0)return;
-        var bars=Get<StackPanel>("Signal").Children;
-        double phase=callClock.Elapsed.TotalSeconds*9;
-        for(int i=0;i<bars.Count;i++){
-            var bar=(Border)bars[i];
-            int baseHeight=Envelope[i];
-            if(muted && inCall){
-                bar.Height=4;bar.Opacity=.5;
-            }else{
-                double edge=Math.Abs(i-15)/15.0;
-                bar.Opacity=1-edge*edge*.68;
-                bar.Height=value<=0?baseHeight:4+Math.Min(64,Math.Round(
-                    Math.Min(1,value*1.6)*(25+baseHeight*.65)*(1-edge*.6)*(.35+Math.Abs(Math.Sin(phase+i*.5)))));
+        if(mini || !inCall || settings || messages.Children.Count>0)return;
+        double strength=muted?0:Math.Min(1,Math.Max(0,value)*1.8);
+        double phase=strength>0 && GlassTheme.Animations?callClock.Elapsed.TotalSeconds*6:0;
+        DrawSignal(strength,phase);
+    }
+    void DrawSignal(double strength,double phase){
+        var waves=Get<Canvas>("Signal").Children;
+        for(int j=0;j<waves.Count;j++){
+            var shape=new StreamGeometry();
+            using(var path=shape.Open()){
+                path.BeginFigure(new Point(2,44),true,true);
+                for(int sign=1;sign>=-1;sign-=2)for(int i=0;i<=84;i++){
+                    double x=sign>0?i/84d:1-i/84d;
+                    double envelope=Math.Pow(Math.Sin(Math.PI*x),1.35);
+                    double angle=x*9.7+phase+j*2.19;
+                    double offset=Math.Sin(angle)*.58+Math.Cos(angle*1.9+j)*.13;
+                    double amplitude=muted?0:envelope*(23+strength*16);
+                    double radius=.45+amplitude*(.17+.14*Math.Sin(angle-.5));
+                    path.LineTo(new Point(2+x*248,44+offset*amplitude+sign*radius),true,true);
+                }
             }
+            shape.Freeze();
+            ((IconPath)waves[j]).Data=shape;
         }
     }
 
     static Button AnswerButton(int number,string text,bool compact){
         var content=new DockPanel();
         var ordinal=new Border{
-            Width=22,Height=22,CornerRadius=new CornerRadius(6),Background=Paint("Tint"),
+            Width=22,Height=22,CornerRadius=new CornerRadius(11),Background=Paint("Tint"),
             Margin=new Thickness(0,0,8,0),VerticalAlignment=VerticalAlignment.Center,
-            Child=new TextBlock{Text=number.ToString(),FontWeight=FontWeights.SemiBold,FontSize=12,
+            Child=new TextBlock{Text=number.ToString(),FontWeight=FontWeights.Medium,FontSize=12,
                 Foreground=Paint("AccentInk"),HorizontalAlignment=HorizontalAlignment.Center,VerticalAlignment=VerticalAlignment.Center}
         };
         content.Children.Add(ordinal);
@@ -216,7 +223,7 @@ sealed partial class PanelApp {
                 HorizontalAlignment=HorizontalAlignment.Center,VerticalAlignment=VerticalAlignment.Center};
             row.Children.Add(badge);
             var title=new TextBlock{Text=steps[i],LineHeight=22,TextWrapping=TextWrapping.Wrap,
-                FontWeight=current?FontWeights.SemiBold:FontWeights.Normal,Foreground=Paint(current?"AccentInk":finished?"Secondary":"Quiet")};
+                FontWeight=current?FontWeights.Medium:FontWeights.Normal,Foreground=Paint(current?"AccentInk":finished?"Secondary":"Quiet")};
             AutomationProperties.SetName(title,(finished?"已完成":current?"当前步骤":"待办")+" · "+steps[i]);
             row.Children.Add(title);
             body.Children.Add(row);
