@@ -46,6 +46,9 @@ node_modules/
 *.jpeg
 *.bmp
 *.webp
+*.gif
+!docs/images/call-controls.gif
+!docs/images/motion.gif
 *.png
 !assets/cuetern.png
 !assets/flight.png

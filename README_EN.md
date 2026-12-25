@@ -3,11 +3,13 @@
 <p align="center">An open-source, voice-first desktop assistant for Windows.</p>
 <p align="center"><a href="https://github.com/pokeQAAQ/CueTern/releases/latest/download/CueTern-Setup-x64.exe"><b>Download for Windows x64</b></a> · <a href="README.md">中文</a> · <a href="SECURITY.md">Privacy</a> · <a href="CONTRIBUTING.md">Build from source</a></p>
 
-<p align="center"><img src="docs/images/compact-ready.png" width="324" alt="The compact overlay with an input field and a microphone"></p>
+<p align="center"><img src="docs/images/motion.gif" width="800" alt="Light and dark panels switch modes, start a call, display a waveform and expand the task list side by side"></p>
+<p align="center"><a href="https://github.com/pokeQAAQ/CueTern/releases/download/v0.7.0/CueTern-motion.mp4">Download full-size demo · MP4 · 11.6 s</a> · <a href="docs/brand.md">Still images</a> · <a href="https://github.com/pokeQAAQ/CueTern/releases/tag/v0.7.0">Release notes for 0.7.0</a><br>
+<sub>Both animations use the actual CueTern interface rendered offline with sample tasks and simulated audio levels.</sub></p>
 
 Start a call once. Speak a task, interrupt it, change your mind, or answer a question without pressing Send. You can also type a follow-up at any time. The current interface and command vocabulary focus on Mandarin Chinese.
 
-Click the bird for the full panel or drag it to dock the overlay on either side. Click or drag the mode switch to choose preview or live control. The call button splits into separate mute and hang-up controls. CueTern reads your Windows app theme at startup. [See both light and dark views](docs/brand.md).
+Click the bird for the full panel or drag it to dock the overlay on either side. Click or drag the mode switch to choose preview or live control. CueTern reads your Windows app theme at startup.
 
 <p align="center"><img src="docs/images/compact-progress.png" width="400" alt="An active task with a short title, elapsed time and current action"></p>
 
@@ -20,7 +22,8 @@ The overlay summarizes your request locally and shows elapsed time and the curre
 3. Click the microphone. Try **打开记事本** (open Notepad), **暂停** (pause), **继续** (continue), or **现在做到哪一步了** (progress). If asked to choose, say **第二个** (the second one). Type and press Enter at any time.
 4. **实操** controls the real desktop. **预演** previews a model plan without injecting actions. Cloud-assisted preview also sends screen images. Double-tap Esc for an emergency stop. Say **挂断** to end the call.
 
-<p align="center"><img src="docs/images/calling.png" width="360" alt="Continuous voice session"> <img src="docs/images/plan.png" width="360" alt="Task progress"></p>
+<p align="center"><img src="docs/images/call-controls.gif" width="440" alt="The call button splits into mute and hang-up controls on connection and merges again when the call ends"><br>
+<sub>Muting keeps the task running. Stopping a task leaves the call open. Hanging up ends both.</sub></p>
 
 ## Capabilities
 

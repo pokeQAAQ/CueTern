@@ -5,11 +5,13 @@
 <p align="center">一款专为 Windows 设计的开源实时语音电脑助手。</p>
 <p align="center"><a href="https://github.com/pokeQAAQ/CueTern/releases/latest/download/CueTern-Setup-x64.exe"><b>下载 Windows x64 安装器</b></a>　·　<a href="README_EN.md">English</a>　·　<a href="docs/getting-started.md">使用指南</a>　·　<a href="SECURITY.md">隐私与安全</a></p>
 
-<p align="center"><img src="docs/images/compact-ready.png" width="324" alt="常驻屏幕边缘的声燕输入条"></p>
+<p align="center"><img src="docs/images/motion.gif" width="800" alt="声燕明暗两套界面同步演示切换模式、接通语音、显示波形和展开任务进度"></p>
+<p align="center"><a href="https://github.com/pokeQAAQ/CueTern/releases/download/v0.7.0/CueTern-motion.mp4">下载原尺寸动效 · MP4 · 11.6 秒</a>　·　<a href="docs/brand.md">静态截图</a>　·　<a href="https://github.com/pokeQAAQ/CueTern/releases/tag/v0.7.0">0.7.0 更新内容</a><br>
+<sub>动图由声燕的实际界面离线渲染，使用示例任务和模拟音量。</sub></p>
 
 点一次「通话」，接下来直接说。你可以在任务执行中随时改口，回答完提问后，声燕会接着做。也可以随时切回打字。
 
-点左侧燕子展开侧栏，拖动燕子调整停靠位置。点一下或左右拖动「预演／实操」切换模式。接通后，通话键分成静音和挂断两个按钮。声燕启动时跟随 Windows 的浅色或深色设置。[查看两套界面](docs/brand.md)。
+点左侧燕子展开侧栏，拖动燕子调整停靠位置。点一下或左右拖动「预演／实操」切换模式。声燕启动时跟随 Windows 的浅色或深色设置。
 
 > **你**　打开浏览器，新建一个标签页，然后搜索杭州天气。<br>
 > **你**　等一下，改成上海。<br>
@@ -44,7 +46,8 @@
 3. 点麦克风开始通话，或在浮条中打字按 Enter。**实操会操作真实桌面。** 初次尝试建议先展开面板，选择「预演」。预演需要用到云端规划，也会发送画面。
 4. 说「暂停」保留上下文，说「停止任务」停止当前任务，说「挂断」结束通话。紧急情况下快速双按 Esc。
 
-<p align="center"><img src="docs/images/calling.png" width="360" alt="深色界面中接收语音和文字输入">　<img src="docs/images/plan.png" width="360" alt="浅色界面中查看任务进度"></p>
+<p align="center"><img src="docs/images/call-controls.gif" width="440" alt="浮条接通时，通话键像水滴一样分成静音键和挂断键，挂断后重新合拢"><br>
+<sub>静音时任务照常执行。停止任务后还能接着说。挂断会同时结束通话和任务。</sub></p>
 
 ## 能做什么
 
